@@ -1,0 +1,120 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(userId) {
+      let data = request.resource.data;
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.email is string && data.email.size() <= 200
+        && data.photoUrl is string && data.photoUrl.size() <= 500
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFolder(userId, folderId) {
+      let data = request.resource.data;
+      return data.keys().hasAll([
+          'id', 'userId', 'name', 'iconKey', 'colorIndex',
+          'isSystemDefault', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'iconKey', 'colorIndex',
+          'isSystemDefault', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == folderId && data.id.size() >= 1 && data.id.size() <= 80
+        && data.userId is string && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 50
+        && data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 40
+        && data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 16
+        && data.isSystemDefault is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudSound(userId, soundId) {
+      let data = request.resource.data;
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'description', 'category', 'sourceType',
+          'sourceUrl', 'audioBase64', 'fileSizeBytes', 'durationMs', 'format',
+          'isFavorite', 'folderId', 'colorIndex', 'playCount', 'isUploaded',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'description', 'category', 'sourceType',
+          'sourceUrl', 'audioBase64', 'fileSizeBytes', 'durationMs', 'format',
+          'isFavorite', 'folderId', 'colorIndex', 'playCount', 'isUploaded',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == soundId && data.id.size() >= 1 && data.id.size() <= 120
+        && data.userId is string && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() <= 240
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
+        && data.sourceType is string
+        && data.sourceType in ['BUILT_IN', 'MYINSTANTS', 'INTERNET_ARCHIVE', 'WIKIMEDIA', 'USER_UPLOAD', 'USER_UPLOAD_URL']
+        && data.sourceUrl is string && data.sourceUrl.size() <= 1000
+        && data.audioBase64 is string && data.audioBase64.size() <= 650000
+        && (data.sourceType != 'USER_UPLOAD' || data.audioBase64.size() > 0)
+        && (data.sourceType != 'USER_UPLOAD_URL' || data.sourceUrl.size() > 0)
+        && data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 50000000
+        && data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 3600000
+        && data.format is string && data.format.size() >= 1 && data.format.size() <= 16
+        && data.isFavorite is bool
+        && data.folderId is string && data.folderId.size() <= 80
+        && data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 16
+        && data.playCount is int && data.playCount >= 0 && data.playCount <= 1000000
+        && data.isUploaded is bool
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserProfile(userId);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(userId);
+
+      match /folders/{folderId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidFolder(userId, folderId);
+        allow update: if isOwner(userId)
+          && isValidFolder(userId, folderId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /sounds/{soundId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidCloudSound(userId, soundId);
+        allow update: if isOwner(userId)
+          && isValidCloudSound(userId, soundId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "firestore": [
+    {
+      "database": "ai-studio-android-soundvau-db36ad88-1790-4ec0-8939-20a7cc48d108",
+      "rules": "firestore.rules"
+    }
+  ],
+  "emulators": {
+    "firestore": {
+      "port": 8085
+    },
+    "single_project_mode": true
+  }
+}

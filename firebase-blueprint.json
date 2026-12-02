@@ -1,0 +1,83 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata for cross-device SoundVault syncing.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID (matches document ID)" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email address" },
+        "photoUrl": { "type": "string", "description": "User avatar URL or empty string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of account creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last profile sync" }
+      },
+      "required": ["uid", "displayName", "email", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "CloudFolder": {
+      "title": "CloudFolder",
+      "description": "Custom or system soundboard folder owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Folder identifier matching document ID" },
+        "userId": { "type": "string", "description": "Owner UID" },
+        "name": { "type": "string", "description": "Display name of the folder" },
+        "iconKey": { "type": "string", "description": "Icon key identifier" },
+        "colorIndex": { "type": "integer", "description": "Color palette index 0..16" },
+        "isSystemDefault": { "type": "boolean", "description": "Whether folder is a built-in default" },
+        "sortOrder": { "type": "integer", "description": "Sort priority" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "name", "iconKey", "colorIndex", "isSystemDefault", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "CloudSound": {
+      "title": "CloudSound",
+      "description": "Synced soundboard pad or user-uploaded custom audio clip.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Sound ID matching document ID" },
+        "userId": { "type": "string", "description": "Owner UID" },
+        "title": { "type": "string", "description": "Sound title" },
+        "description": { "type": "string", "description": "Description or tags" },
+        "category": { "type": "string", "description": "Library category" },
+        "sourceType": { "type": "string", "description": "BUILT_IN, MYINSTANTS, INTERNET_ARCHIVE, WIKIMEDIA, USER_UPLOAD, USER_UPLOAD_URL" },
+        "sourceUrl": { "type": "string", "description": "Remote stream URL or empty string" },
+        "audioBase64": { "type": "string", "description": "Base64 encoded uploaded audio clip (<= 650KB) or empty string" },
+        "fileSizeBytes": { "type": "integer", "description": "Audio byte size" },
+        "durationMs": { "type": "integer", "description": "Duration in milliseconds" },
+        "format": { "type": "string", "description": "WAV, MP3, OGG, M4A" },
+        "isFavorite": { "type": "boolean", "description": "Whether pinned on user Soundboard" },
+        "folderId": { "type": "string", "description": "Assigned folder ID or empty string" },
+        "colorIndex": { "type": "integer", "description": "Pad accent color index 0..16" },
+        "playCount": { "type": "integer", "description": "Total playbacks" },
+        "isUploaded": { "type": "boolean", "description": "True if user uploaded custom sound" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "userId", "title", "description", "category", "sourceType",
+        "sourceUrl", "audioBase64", "fileSizeBytes", "durationMs", "format",
+        "isFavorite", "folderId", "colorIndex", "playCount", "isUploaded",
+        "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile document"
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/CloudFolder" },
+      "description": "User soundboard folders synced across devices"
+    },
+    "/users/{userId}/sounds/{soundId}": {
+      "schema": { "$ref": "#/entities/CloudSound" },
+      "description": "User favorite soundboard pads and uploaded custom audio clips"
+    }
+  }
+}

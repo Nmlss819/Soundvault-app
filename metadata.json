@@ -1,0 +1,6 @@
+{
+  "name": "SoundVault",
+  "description": "Global sound effects library and offline-ready drag-and-drop soundboard with custom categorized folders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

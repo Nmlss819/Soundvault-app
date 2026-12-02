@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SoundVault PC — Install &amp; Wi-Fi Game Mic</title>
+  <style>
+    :root {
+      --bg: #0b0d14;
+      --surface: #141824;
+      --surface-2: #1c2233;
+      --border: #2a3147;
+      --text: #f3f5fa;
+      --muted: #9aa4bf;
+      --accent: #ff6337;
+      --cyan: #00e5ff;
+      --green: #3ddc97;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: radial-gradient(circle at top right, rgba(0, 229, 255, 0.12), transparent 36%),
+                  radial-gradient(circle at top left, rgba(255, 99, 55, 0.14), transparent 34%),
+                  var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 32px 20px 64px;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: var(--cyan);
+      background: rgba(0, 229, 255, 0.1);
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      padding: 5px 12px;
+      border-radius: 999px;
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      line-height: 1.1;
+      margin: 16px 0 12px;
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      color: var(--muted);
+      font-size: 1.08rem;
+      max-width: 680px;
+      margin: 0 0 28px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .tab {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    .tab.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .cmd-box {
+      background: #090b10;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: var(--cyan);
+      overflow-x: auto;
+      margin: 12px 0;
+    }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      text-decoration: none;
+      display: inline-block;
+    }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .step {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .step-num {
+      font-family: ui-monospace, monospace;
+      color: var(--green);
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+    .ip-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    input {
+      background: #090b10;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: ui-monospace, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <span class="badge">WI-FI VIRTUAL MIC + GAME SOUNDBOARD</span>
+    <h1>Install SoundVault PC</h1>
+    <p class="lead">
+      Turn your Android phone microphone and Soundboard buttons into a real PC game voice chat mic over Wi-Fi.
+      Supports Linux (PipeWire &amp; PulseAudio), Windows, and macOS.
+    </p>
+
+    <div class="card">
+      <div class="ip-bar">
+        <label for="phoneIp"><strong>Phone Wi-Fi IP:</strong></label>
+        <input id="phoneIp" value="192.168.1.100" oninput="refreshCommands()" />
+        <span style="color:var(--muted);font-size:13px;">Find this inside the <strong>PC Link</strong> tab in SoundVault on your phone.</span>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" onclick="selectOs('linux', this)">Linux (PipeWire / Pulse)</button>
+        <button class="tab" onclick="selectOs('windows', this)">Windows</button>
+        <button class="tab" onclick="selectOs('macos', this)">macOS</button>
+      </div>
+
+      <div id="panel-linux" class="panel active">
+        <p style="margin:0 0 8px;"><strong>1-Command Install (Ubuntu, Fedora, Arch, SteamOS):</strong></p>
+        <div class="cmd-box">
+          <code id="cmd-linux">curl -fsSL http://192.168.1.100:8767/install-linux.sh | bash -s -- 192.168.1.100</code>
+          <button class="btn" onclick="copyText('cmd-linux', this)">Copy</button>
+        </div>
+        <p style="color:var(--muted);font-size:14px;margin:8px 0 0;">
+          Automatically creates a PipeWire/PulseAudio virtual microphone named <code>SoundVault_Phone_Mic</code> and installs the <code>soundvault-pc</code> desktop app.
+        </p>
+      </div>
+
+      <div id="panel-windows" class="panel">
+        <p style="margin:0 0 8px;"><strong>Quick Install on Windows:</strong></p>
+        <div class="cmd-box">
+          <code id="cmd-windows">pip install sounddevice &amp;&amp; curl -o soundvault_pc.py http://192.168.1.100:8767/pc-receiver.py &amp;&amp; python soundvault_pc.py</code>
+          <button class="btn" onclick="copyText('cmd-windows', this)">Copy</button>
+        </div>
+        <p style="color:var(--muted);font-size:14px;margin:8px 0 0;">
+          Install free <a href="https://vb-audio.com/Cable/" target="_blank" style="color:var(--cyan);">VB-Audio Virtual Cable</a>, pick <code>CABLE Input</code> in SoundVault PC, and select <code>CABLE Output</code> as your mic in Discord or game voice chat.
+        </p>
+      </div>
+
+      <div id="panel-macos" class="panel">
+        <p style="margin:0 0 8px;"><strong>Quick Install on macOS:</strong></p>
+        <div class="cmd-box">
+          <code id="cmd-macos">pip3 install sounddevice &amp;&amp; curl -o soundvault_pc.py http://192.168.1.100:8767/pc-receiver.py &amp;&amp; python3 soundvault_pc.py</code>
+          <button class="btn" onclick="copyText('cmd-macos', this)">Copy</button>
+        </div>
+        <p style="color:var(--muted);font-size:14px;margin:8px 0 0;">
+          Install <a href="https://existential.audio/blackhole/" target="_blank" style="color:var(--cyan);">BlackHole 2ch</a> or VB-Cable Mac and route SoundVault PC output into your game voice input.
+        </p>
+      </div>
+
+      <div style="margin-top:18px;display:flex;flex-wrap:wrap;gap:10px;">
+        <a id="openPortalBtn" class="btn btn-secondary" href="http://192.168.1.100:8767" target="_blank">Open Live Web Receiver</a>
+        <a id="downloadPyBtn" class="btn btn-secondary" href="http://192.168.1.100:8767/pc-receiver.py" download="soundvault_pc.py">Download soundvault_pc.py</a>
+      </div>
+    </div>
+
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">STEP 01</div>
+        <strong>Start Wi-Fi Link</strong>
+        <p style="color:var(--muted);font-size:14px;margin:6px 0 0;">Open SoundVault on Android -> tap <strong>PC Link</strong> -> tap <strong>Start PC Wi-Fi Mic &amp; VC Link</strong>.</p>
+      </div>
+      <div class="step">
+        <div class="step-num">STEP 02</div>
+        <strong>Run SoundVault PC</strong>
+        <p style="color:var(--muted);font-size:14px;margin:6px 0 0;">Run <code>soundvault-pc</code> on Linux or <code>soundvault_pc.py</code> on Windows/macOS and click Connect.</p>
+      </div>
+      <div class="step">
+        <div class="step-num">STEP 03</div>
+        <strong>Talk &amp; Play Sounds in VC</strong>
+        <p style="color:var(--muted);font-size:14px;margin:6px 0 0;">Tap any square button in the main Soundboard tab — it mixes live with your phone mic straight into PC game VC.</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function selectOs(os, btn) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('panel-' + os).classList.add('active');
+    }
+
+    function refreshCommands() {
+      const ip = (document.getElementById('phoneIp').value || '192.168.1.100').trim();
+      document.getElementById('cmd-linux').textContent = `curl -fsSL http://${ip}:8767/install-linux.sh | bash -s -- ${ip}`;
+      document.getElementById('cmd-windows').textContent = `pip install sounddevice && curl -o soundvault_pc.py http://${ip}:8767/pc-receiver.py && python soundvault_pc.py`;
+      document.getElementById('cmd-macos').textContent = `pip3 install sounddevice && curl -o soundvault_pc.py http://${ip}:8767/pc-receiver.py && python3 soundvault_pc.py`;
+      document.getElementById('openPortalBtn').href = `http://${ip}:8767`;
+      document.getElementById('downloadPyBtn').href = `http://${ip}:8767/pc-receiver.py`;
+    }
+
+    function copyText(id, btn) {
+      const text = document.getElementById(id).textContent;
+      navigator.clipboard.writeText(text);
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = old, 1400);
+    }
+  </script>
+</body>
+</html>

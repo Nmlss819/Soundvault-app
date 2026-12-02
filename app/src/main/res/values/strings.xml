@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">SoundVault</string>
+    <string name="nav_soundboard">Soundboard</string>
+    <string name="nav_explore">Global Library</string>
+    <string name="nav_game_connect">Game Connect</string>
+    <string name="nav_pc_link">PC Link</string>
+    <string name="search_placeholder">Search internet &amp; offline sounds...</string>
+    <string name="stop_all">Stop All</string>
+    <string name="create_folder">New Folder</string>
+    <string name="offline_ready">Offline</string>
+    <string name="online_stream">Online</string>
+    <string name="downloading">Caching...</string>
+    <string name="drag_hint">Long-press and drag any favorite pad onto a folder above to organize</string>
+</resources>
