@@ -81,6 +81,9 @@ class ExampleRobolectricTest {
         }
 
         // 1. Verify Soundboard square pads + Upload account requirement gate + Storage sheet
+        composeTestRule.onNodeWithTag("sound_pad_builtin_airhorn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("soundboard_grid")
+            .performScrollToNode(hasTestTag("sound_pad_builtin_explosion"))
         composeTestRule.onNodeWithTag("sound_pad_builtin_explosion").assertIsDisplayed()
         composeTestRule.onNodeWithTag("upload_sound_button").performClick()
         composeTestRule.waitForIdle()
@@ -165,7 +168,7 @@ class ExampleRobolectricTest {
             composeTestRule.onNodeWithTag("floating_mute_button").performClick()
             composeTestRule.onNodeWithTag("floating_mute_button").performClick()
             composeTestRule.onNodeWithTag("floating_volume_slider").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("sound_pad_builtin_explosion").performClick()
+            composeTestRule.onNodeWithTag("sound_pad_builtin_airhorn").performClick()
             composeTestRule.waitForIdle()
         } finally {
             com.example.data.SoundVaultAppContainer.getInstance(app).pcVoiceBridgeManager.stop()
@@ -183,5 +186,24 @@ class ExampleRobolectricTest {
         assertEquals(1.0f, engine.volume.value, 0.001f)
         engine.stopAll()
         assertTrue(engine.activePlayingIds.value.isEmpty())
+    }
+
+    @Test
+    fun `myinstants virality order stays fixed after playing sound boxes`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = BuiltInSoundPack.loadBundledMyinstantsCatalog(context)
+        assertTrue(catalog.zipWithNext().all { (a, b) -> a.viralRank <= b.viralRank })
+
+        val db = com.example.data.local.SoundVaultDatabase.getInstance(context)
+        val dao = db.soundVaultDao()
+        val beforeAllIds = dao.getAllSoundsSnapshot().take(30).map { it.id }
+        assertTrue(beforeAllIds.size >= 10)
+        val targetId = beforeAllIds[5]
+
+        repeat(5) {
+            dao.incrementPlayCount(targetId, System.currentTimeMillis() + it)
+        }
+        val afterAllIds = dao.getAllSoundsSnapshot().take(30).map { it.id }
+        assertEquals(beforeAllIds, afterAllIds)
     }
 }

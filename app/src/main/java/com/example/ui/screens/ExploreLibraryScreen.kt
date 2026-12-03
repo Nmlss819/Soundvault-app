@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -52,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -76,11 +78,13 @@ import com.example.ui.theme.MonoTelemetryStyle
 import com.example.ui.theme.SoundVaultTheme
 import com.example.ui.theme.StudioOfflineGreen
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreLibraryScreen(
     state: SoundVaultUiState,
     onSearchQueryChange: (String) -> Unit,
     onTriggerInternetSearch: () -> Unit,
+    onRefreshFeed: () -> Unit,
     onLoadMore: () -> Unit,
     onSelectCategory: (String) -> Unit,
     onToggleOfflineOnly: () -> Unit,
@@ -97,7 +101,11 @@ fun ExploreLibraryScreen(
     val filteredSounds = state.filteredLibrarySounds
     val categoryCounts = state.libraryCategoryCounts
 
-    Box(modifier = modifier.fillMaxSize()) {
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshingFeed,
+        onRefresh = onRefreshFeed,
+        modifier = modifier.fillMaxSize(),
+    ) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 104.dp),
             modifier = Modifier
@@ -120,12 +128,12 @@ fun ExploreLibraryScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Sound Library",
+                            text = "Viral Library",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "${state.allLibrarySounds.size} Myinstants & offline sounds",
+                            text = "${state.allLibrarySounds.size} Myinstants by virality • Pull down to refresh",
                             style = MonoTelemetryStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -589,6 +597,7 @@ private fun ExploreLibraryScreenPreview() {
                 ),
                 onSearchQueryChange = {},
                 onTriggerInternetSearch = {},
+                onRefreshFeed = {},
                 onLoadMore = {},
                 onSelectCategory = {},
                 onToggleOfflineOnly = {},

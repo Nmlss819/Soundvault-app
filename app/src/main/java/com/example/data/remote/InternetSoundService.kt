@@ -15,9 +15,9 @@ import java.net.URLEncoder
 import kotlin.math.abs
 
 /**
- * Primary sound source modeled on Myinstants (https://www.myinstants.com),
- * supporting trending feeds, live keyword search, and Myinstants categories,
- * with Wikimedia Commons & Internet Archive as automatic fallback sources.
+ * SoundVault Myinstants Viral Feed Service:
+ * Sources sounds directly from Myinstants (https://www.myinstants.com) ordered strictly by virality
+ * across live trending, US top charts, best-of-all-time, categories, and keyword search.
  */
 class InternetSoundService(private val okHttpClient: OkHttpClient) {
 
@@ -27,29 +27,13 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
     ): Result<List<SoundEffectEntity>> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmedQuery = query.trim()
-
-            // 1. Primary: Myinstants (Search, Category, or Trending feed)
             val myinstantsResults = runCatching {
                 fetchFromMyinstants(trimmedQuery, categoryHint)
             }.getOrDefault(emptyList())
 
-            if (myinstantsResults.size >= 8) {
-                return@runCatching myinstantsResults.distinctBy { it.sourceUrl }.take(150)
-            }
-
-            // 2. Fallback / Supplement: Wikimedia Commons & Internet Archive if Myinstants returned few hits
-            val effectiveQuery = buildFallbackQuery(trimmedQuery, categoryHint)
-            coroutineScope {
-                val wikimediaDeferred = async { searchWikimediaCommons(effectiveQuery, categoryHint) }
-                val archiveDeferred = async { searchInternetArchive(effectiveQuery, categoryHint) }
-
-                val wmResults = runCatching { wikimediaDeferred.await() }.getOrDefault(emptyList())
-                val iaResults = runCatching { archiveDeferred.await() }.getOrDefault(emptyList())
-
-                (myinstantsResults + wmResults + iaResults)
-                    .distinctBy { it.sourceUrl }
-                    .take(150)
-            }
+            myinstantsResults
+                .distinctBy { it.sourceUrl }
+                .take(180)
         }
     }
 
@@ -62,15 +46,15 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
         val pagedUrls = (1..3).map { page ->
             if (primaryBase.contains("?")) "$primaryBase&page=$page" else "$primaryBase?page=$page"
         }
-        val combined = pagedUrls.map { url ->
-            async { fetchSingleMyinstantsPage(url, categoryHint) }
+        val combined = pagedUrls.mapIndexed { pageIdx, url ->
+            async { fetchSingleMyinstantsPage(url, categoryHint, baseRank = pageIdx * 60) }
         }.awaitAll().flatten().distinctBy { it.sourceUrl }
 
-        if (combined.isNotEmpty()) return@coroutineScope combined.take(150)
+        if (combined.isNotEmpty()) return@coroutineScope combined.take(180)
 
         for (fallbackUrl in urlsToTry.drop(1)) {
-            val parsed = fetchSingleMyinstantsPage(fallbackUrl, categoryHint)
-            if (parsed.isNotEmpty()) return@coroutineScope parsed.take(150)
+            val parsed = fetchSingleMyinstantsPage(fallbackUrl, categoryHint, baseRank = 0)
+            if (parsed.isNotEmpty()) return@coroutineScope parsed.take(180)
         }
         emptyList()
     }
@@ -78,6 +62,7 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
     private fun fetchSingleMyinstantsPage(
         targetUrl: String,
         categoryHint: String,
+        baseRank: Int = 0,
     ): List<SoundEffectEntity> {
         val request = Request.Builder()
             .url(targetUrl)
@@ -87,13 +72,14 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
             )
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cache-Control", "no-cache")
             .build()
 
         return runCatching {
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyList()
                 val html = response.body?.string() ?: return@use emptyList()
-                parseMyinstantsHtml(html, categoryHint)
+                parseMyinstantsHtml(html, categoryHint, baseRank)
             }
         }.getOrDefault(emptyList())
     }
@@ -108,6 +94,7 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
         }
         return when (categoryHint) {
             "Trending & Viral" -> listOf(
+                "https://www.myinstants.com/en/trending/us/",
                 "https://www.myinstants.com/en/index/us/",
                 "https://www.myinstants.com/en/categories/viral/",
             )
@@ -154,7 +141,8 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
             )
             else -> listOf(
                 "https://www.myinstants.com/en/index/us/",
-                "https://www.myinstants.com/",
+                "https://www.myinstants.com/en/trending/us/",
+                "https://www.myinstants.com/en/best_of_all_time/",
             )
         }
     }
@@ -162,10 +150,11 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
     private fun parseMyinstantsHtml(
         html: String,
         categoryHint: String,
+        baseRank: Int = 0,
     ): List<SoundEffectEntity> {
         val results = mutableListOf<SoundEffectEntity>()
 
-        // Match each <div class="instant"> ... block
+        // Match each <div class="instant"> ... block in exact virality order
         val blocks = html.split("<div class=\"instant\">")
         val playRegex = Regex("""play\(\s*['"]([^'"]+\.(?:mp3|ogg|wav))['"]""", RegexOption.IGNORE_CASE)
         val linkTitleRegex = Regex("""class="[^"]*instant-link[^"]*"[^>]*>([^<]+)<""", RegexOption.IGNORE_CASE)
@@ -204,7 +193,7 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
             results += SoundEffectEntity(
                 id = "mi_${abs(fullUrl.hashCode())}",
                 title = cleanTitle,
-                description = "Myinstants instant button • $inferredCategory",
+                description = "Myinstants viral button • $inferredCategory",
                 category = inferredCategory,
                 sourceType = "MYINSTANTS",
                 sourceUrl = fullUrl,
@@ -215,6 +204,7 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
                 isFavorite = false,
                 folderId = null,
                 colorIndex = colorIdx,
+                viralRank = baseRank + results.size,
             )
             if (results.size >= 60) break
         }

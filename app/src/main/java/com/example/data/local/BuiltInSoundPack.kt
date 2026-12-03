@@ -97,7 +97,8 @@ object BuiltInSoundPack {
     )
 
     suspend fun generateAndBuildEntities(context: Context): List<SoundEffectEntity> {
-        return specs.map { spec ->
+        val baseAddedAt = 1_700_000_000_000L
+        return specs.mapIndexed { index, spec ->
             val (path, size) = WavSoundGenerator.ensureBuiltInFile(
                 context = context,
                 id = spec.id,
@@ -117,6 +118,8 @@ object BuiltInSoundPack {
                 isFavorite = spec.defaultFavorite,
                 folderId = spec.defaultFolderId,
                 colorIndex = spec.colorIndex,
+                addedAt = baseAddedAt + index * 100L,
+                viralRank = 2000 + index,
             )
         }
     }
@@ -128,6 +131,7 @@ object BuiltInSoundPack {
                 .use { it.readText() }
             val array = org.json.JSONArray(jsonStr)
             val list = ArrayList<SoundEffectEntity>(array.length())
+            val baseAddedAt = 1_700_100_000_000L
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
                 val url = obj.optString("url", "")
@@ -139,7 +143,7 @@ object BuiltInSoundPack {
                 list += SoundEffectEntity(
                     id = "mi_${kotlin.math.abs(url.hashCode())}",
                     title = title,
-                    description = "Myinstants instant button • $category",
+                    description = "Myinstants viral button • $category",
                     category = category,
                     sourceType = "MYINSTANTS",
                     sourceUrl = url,
@@ -150,6 +154,8 @@ object BuiltInSoundPack {
                     isFavorite = false,
                     folderId = null,
                     colorIndex = colorIndex,
+                    addedAt = baseAddedAt + i.toLong(),
+                    viralRank = 100 + i,
                 )
             }
             list

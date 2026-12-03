@@ -227,6 +227,7 @@ private fun SoundVaultRoot(
                                 onOpenAccountSheet = { viewModel.setAccountSheetVisible(true) },
                                 onRequestUploadSound = viewModel::requestUploadSound,
                                 onNavigateToExplore = { activeTab = SoundVaultTab.EXPLORE },
+                                onRefreshFeed = { viewModel.refreshViralFeed(manualPull = true) },
                             )
                         }
 
@@ -235,6 +236,7 @@ private fun SoundVaultRoot(
                                 state = state,
                                 onSearchQueryChange = viewModel::onSearchQueryChange,
                                 onTriggerInternetSearch = viewModel::triggerInternetSearch,
+                                onRefreshFeed = { viewModel.refreshViralFeed(manualPull = true) },
                                 onLoadMore = viewModel::loadMoreLibrarySounds,
                                 onSelectCategory = viewModel::selectLibraryCategory,
                                 onToggleOfflineOnly = viewModel::toggleOfflineOnlyFilter,

@@ -11,10 +11,12 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface SoundVaultDao {
 
-    @Query("SELECT * FROM sound_effects ORDER BY isFavorite DESC, playCount DESC, addedAt DESC")
+    // Deterministic virality + insertion order: boxes NEVER jump or move when tapped/played
+    @Query("SELECT * FROM sound_effects ORDER BY viralRank ASC, rowid ASC")
     fun observeAllSounds(): Flow<List<SoundEffectEntity>>
 
-    @Query("SELECT * FROM sound_effects WHERE isFavorite = 1 ORDER BY addedAt DESC")
+    // Stable favorite order: boxes stay fixed in place when tapped/played
+    @Query("SELECT * FROM sound_effects WHERE isFavorite = 1 ORDER BY addedAt ASC, rowid ASC")
     fun observeFavoriteSounds(): Flow<List<SoundEffectEntity>>
 
     @Query("SELECT * FROM sound_folders ORDER BY sortOrder ASC, name ASC")
@@ -23,10 +25,10 @@ interface SoundVaultDao {
     @Query("SELECT * FROM sound_effects WHERE id = :id LIMIT 1")
     suspend fun getSoundById(id: String): SoundEffectEntity?
 
-    @Query("SELECT * FROM sound_effects")
+    @Query("SELECT * FROM sound_effects ORDER BY viralRank ASC, rowid ASC")
     suspend fun getAllSoundsSnapshot(): List<SoundEffectEntity>
 
-    @Query("SELECT * FROM sound_folders")
+    @Query("SELECT * FROM sound_folders ORDER BY sortOrder ASC, name ASC")
     suspend fun getAllFoldersSnapshot(): List<SoundFolderEntity>
 
     @Query("SELECT * FROM sound_folders WHERE id = :id LIMIT 1")
@@ -38,11 +40,17 @@ interface SoundVaultDao {
     @Query("SELECT COUNT(*) FROM sound_effects")
     suspend fun getSoundCount(): Int
 
+    @Query("SELECT COUNT(*) FROM sound_effects WHERE sourceType = 'MYINSTANTS' AND viralRank >= 100000")
+    suspend fun countUnrankedMyinstants(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSound(sound: SoundEffectEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSoundsIgnore(sounds: List<SoundEffectEntity>)
+
+    @Query("UPDATE sound_effects SET viralRank = :viralRank WHERE id = :id")
+    suspend fun updateViralRank(id: String, viralRank: Int)
 
     @Query("UPDATE sound_effects SET isFavorite = :isFavorite, folderId = :folderId WHERE id = :id")
     suspend fun updateFavoriteAndFolder(id: String, isFavorite: Boolean, folderId: String?)

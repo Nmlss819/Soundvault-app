@@ -19,7 +19,7 @@ data class SoundEffectEntity(
     val title: String,
     val description: String,
     val category: String,
-    val sourceType: String, // BUILT_IN, INTERNET_ARCHIVE, WIKIMEDIA
+    val sourceType: String, // BUILT_IN, MYINSTANTS, USER_UPLOAD
     val sourceUrl: String,
     val localFilePath: String? = null,
     val fileSizeBytes: Long = 0L,
@@ -31,6 +31,7 @@ data class SoundEffectEntity(
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
     val addedAt: Long = System.currentTimeMillis(),
+    val viralRank: Int = 100_000,
 ) {
     val isOfflineAvailable: Boolean
         get() = !localFilePath.isNullOrBlank()

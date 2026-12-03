@@ -44,13 +44,19 @@ class SoundRepository(
             }
         }
 
-        // Load full Myinstants catalog on fresh install or upgrade from earlier versions
+        // Load full Myinstants catalog on fresh install or backfill virality rank on v2.2 upgrade
+        val catalog = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            BuiltInSoundPack.loadBundledMyinstantsCatalog(context)
+        }
         if (dao.getSoundCount() < 500) {
-            val catalog = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                BuiltInSoundPack.loadBundledMyinstantsCatalog(context)
-            }
             catalog.chunked(500).forEach { chunk ->
                 dao.insertSoundsIgnore(chunk)
+            }
+        } else if (dao.countUnrankedMyinstants() > 0) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                catalog.forEach { entry ->
+                    dao.updateViralRank(entry.id, entry.viralRank)
+                }
             }
         }
     }
@@ -62,8 +68,13 @@ class SoundRepository(
         val result = internetSoundService.searchInternetSounds(query, category)
         result.onSuccess { remoteSounds ->
             if (remoteSounds.isNotEmpty()) {
-                // Insert new internet sounds while preserving favorite/cache status of existing IDs
                 dao.insertSoundsIgnore(remoteSounds)
+                // Update viral rankings smoothly for trending feed updates (only during feed refresh, never on pad tap)
+                if (query.isBlank()) {
+                    remoteSounds.forEach { sound ->
+                        dao.updateViralRank(sound.id, sound.viralRank)
+                    }
+                }
             }
         }
         return result

@@ -54,6 +54,8 @@ data class SoundVaultUiState(
     val searchQuery: String = "",
     val internetSearchIds: Set<String> = emptySet(),
     val isSearchingInternet: Boolean = false,
+    val isRefreshingFeed: Boolean = false,
+    val lastFeedRefreshMs: Long = 0L,
     val internetStatusMessage: String? = null,
     val activePlayingIds: Set<String> = emptySet(),
     val isPlaybackPaused: Boolean = false,
@@ -104,6 +106,8 @@ private data class ControlsState(
     val exploreDisplayLimit: Int = 120,
     val internetSearchIds: Set<String> = emptySet(),
     val isSearchingInternet: Boolean = false,
+    val isRefreshingFeed: Boolean = false,
+    val lastFeedRefreshMs: Long = 0L,
     val internetStatusMessage: String? = null,
     val pitchRate: Float = 1.0f,
     val loopMode: Boolean = false,
@@ -277,6 +281,8 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
             searchQuery = ctrl.searchQuery,
             internetSearchIds = ctrl.internetSearchIds,
             isSearchingInternet = ctrl.isSearchingInternet,
+            isRefreshingFeed = ctrl.isRefreshingFeed,
+            lastFeedRefreshMs = ctrl.lastFeedRefreshMs,
             internetStatusMessage = ctrl.internetStatusMessage,
             activePlayingIds = pm.activeIds,
             isPlaybackPaused = pm.isPaused,
@@ -318,17 +324,44 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         pcVoiceBridgeManager.getFavoritesSnapshot = { uiState.value.favoriteSounds }
+        pcVoiceBridgeManager.getFoldersSnapshot = { uiState.value.folders }
         pcVoiceBridgeManager.getLibraryCatalogSnapshot = { uiState.value.allLibrarySounds }
+        pcVoiceBridgeManager.getPlaybackStateSnapshot = {
+            val st = uiState.value
+            mapOf(
+                "activePlayingIds" to st.activePlayingIds,
+                "isPaused" to st.isPlaybackPaused,
+                "masterVolume" to st.masterVolume,
+                "loopMode" to st.loopMode,
+                "pitchRate" to st.pitchRate,
+                "overlapMode" to st.overlapMode,
+                "activeSoundTitle" to (st.activeSoundTitle ?: ""),
+                "favoritesCount" to st.favoriteSounds.size,
+                "totalLibraryCount" to st.allLibrarySounds.size,
+                "lastFeedRefreshMs" to st.lastFeedRefreshMs,
+            )
+        }
         pcVoiceBridgeManager.onRemoteTriggerSound = { soundId -> triggerRemoteSoundById(soundId) }
         pcVoiceBridgeManager.onRemoteStopAll = { stopAllSounds() }
+        pcVoiceBridgeManager.onRemoteToggleFavorite = { soundId -> toggleFavoriteById(soundId) }
+        pcVoiceBridgeManager.onRemoteRefreshViral = { refreshViralFeed(manualPull = false) }
+        pcVoiceBridgeManager.onRemoteControl = { key, value -> handleRemotePcControl(key, value) }
 
         viewModelScope.launch {
             repository.initializeLibraryIfNeeded()
             controls.update { it.copy(isInitializing = false) }
             refreshGameConnectInfo()
             pcVoiceBridgeManager.refreshNetworkAndPermission()
-            if (repository.getAllSoundsSnapshot().size < 500) {
-                fetchInternetSounds(query = "", category = "All", silent = true)
+            refreshViralFeed(manualPull = false)
+        }
+
+        // Continuous YouTube-style Myinstants viral feed refresher
+        viewModelScope.launch {
+            while (true) {
+                delay(65_000L)
+                if (!controls.value.isRefreshingFeed && controls.value.searchQuery.isBlank()) {
+                    refreshViralFeedSilent(category = controls.value.selectedLibraryCategory)
+                }
             }
         }
 
@@ -867,6 +900,72 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         controls.update { it.copy(selectedLibraryCategory = category, exploreDisplayLimit = 120) }
     }
 
+    fun refreshViralFeed(manualPull: Boolean = true) {
+        if (controls.value.isRefreshingFeed) return
+        viewModelScope.launch {
+            controls.update { it.copy(isRefreshingFeed = true) }
+            val query = controls.value.searchQuery
+            val category = controls.value.selectedLibraryCategory
+            val result = repository.searchInternet(query, category)
+            val now = System.currentTimeMillis()
+            controls.update { it.copy(isRefreshingFeed = false, lastFeedRefreshMs = now) }
+            result.fold(
+                onSuccess = { sounds ->
+                    if (manualPull) {
+                        showSnackbar(
+                            if (sounds.isNotEmpty()) {
+                                "Refreshed ${sounds.size} viral Myinstants sounds"
+                            } else {
+                                "Viral Myinstants feed up to date"
+                            },
+                        )
+                    }
+                },
+                onFailure = {
+                    if (manualPull) {
+                        showSnackbar("Offline — showing bundled Myinstants viral catalog")
+                    }
+                },
+            )
+        }
+    }
+
+    private suspend fun refreshViralFeedSilent(category: String) {
+        controls.update { it.copy(isRefreshingFeed = true) }
+        repository.searchInternet("", category)
+        controls.update {
+            it.copy(
+                isRefreshingFeed = false,
+                lastFeedRefreshMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun toggleFavoriteById(soundId: String): Boolean {
+        val target = uiState.value.allLibrarySounds.firstOrNull { it.id == soundId }
+            ?: uiState.value.favoriteSounds.firstOrNull { it.id == soundId }
+            ?: return false
+        viewModelScope.launch {
+            performFavoriteToggle(target)
+        }
+        return !target.isFavorite
+    }
+
+    private fun handleRemotePcControl(key: String, value: String) {
+        when (key) {
+            "volume" -> value.toFloatOrNull()?.let { setMasterVolume(it) }
+            "pause" -> togglePauseResume()
+            "repeat" -> toggleLoopMode()
+            "overlap" -> toggleOverlapMode()
+            "pitch" -> value.toFloatOrNull()?.let { setPitchRate(it) }
+            "micMute" -> togglePcMicMute()
+            "mixSfx" -> toggleMixMainMenuSfxToPc()
+            "monitorPhone" -> toggleMonitorSfxLocally()
+            "micGain" -> value.toFloatOrNull()?.let { setPcMicGain(it) }
+            "sfxGain" -> value.toFloatOrNull()?.let { setPcSfxGain(it) }
+        }
+    }
+
     private suspend fun fetchInternetSounds(query: String, category: String, silent: Boolean) {
         controls.update { it.copy(isSearchingInternet = true, internetStatusMessage = null) }
         val result = repository.searchInternet(query, category)
@@ -875,11 +974,12 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
                 controls.update { state ->
                     state.copy(
                         isSearchingInternet = false,
+                        lastFeedRefreshMs = System.currentTimeMillis(),
                         internetSearchIds = if (query.isNotBlank()) sounds.map { it.id }.toSet() else state.internetSearchIds,
                         internetStatusMessage = if (!silent && sounds.isEmpty()) {
-                            "No extra web matches for \"$query\". Showing local 4,100+ library."
+                            "No extra web matches for \"$query\". Showing local 4,100+ Myinstants library."
                         } else if (!silent && sounds.isNotEmpty()) {
-                            "Loaded ${sounds.size} instant buttons from Myinstants"
+                            "Loaded ${sounds.size} viral sounds from Myinstants"
                         } else null,
                     )
                 }
@@ -889,7 +989,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
                     state.copy(
                         isSearchingInternet = false,
                         internetStatusMessage = if (!silent) {
-                            "Offline — searching built-in & bundled 4,100+ library"
+                            "Offline — showing bundled 4,100+ Myinstants viral library"
                         } else null,
                     )
                 }

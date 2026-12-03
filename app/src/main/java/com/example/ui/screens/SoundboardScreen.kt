@@ -60,6 +60,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -71,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -119,7 +121,7 @@ private data class ActiveDragState(
     val cardTopLeftInRoot: Offset,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SoundboardScreen(
     state: SoundVaultUiState,
@@ -139,6 +141,7 @@ fun SoundboardScreen(
     onOpenAccountSheet: () -> Unit,
     onRequestUploadSound: () -> Unit,
     onNavigateToExplore: () -> Unit,
+    onRefreshFeed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -430,15 +433,22 @@ fun SoundboardScreen(
                         .padding(bottom = 84.dp),
                 )
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 104.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshingFeed,
+                    onRefresh = onRefreshFeed,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 104.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("soundboard_grid"),
+                    ) {
                     items(
                         items = filteredFavorites,
                         key = { it.id },
@@ -492,6 +502,7 @@ fun SoundboardScreen(
 
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(modifier = Modifier.height(8.dp))
+                    }
                     }
                 }
             }
@@ -1157,6 +1168,7 @@ private fun SoundboardScreenPreview() {
                 onOpenAccountSheet = {},
                 onRequestUploadSound = {},
                 onNavigateToExplore = {},
+                onRefreshFeed = {},
             )
         }
     }
