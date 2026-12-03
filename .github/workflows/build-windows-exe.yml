@@ -1,0 +1,38 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install sounddevice pyinstaller pillow
+
+      - name: Convert app icon to ICO
+        run: |
+          python -c "from PIL import Image; Image.open('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png').save('soundvault.ico')"
+
+      - name: Build SoundVault-PC-Windows.exe
+        run: |
+          pyinstaller --onefile --windowed --icon=soundvault.ico --name SoundVault-PC-Windows pc-client/soundvault_pc.py
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundVault-PC-Windows-exe
+          path: dist/SoundVault-PC-Windows.exe
