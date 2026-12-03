@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.SoundVaultViewModel
+import com.example.ui.components.FloatingPlaybackBar
 import com.example.ui.screens.AccountRequiredForUploadDialog
 import com.example.ui.screens.AccountStatusSheet
 import com.example.ui.screens.AuthScreen
@@ -233,6 +235,7 @@ private fun SoundVaultRoot(
                                 state = state,
                                 onSearchQueryChange = viewModel::onSearchQueryChange,
                                 onTriggerInternetSearch = viewModel::triggerInternetSearch,
+                                onLoadMore = viewModel::loadMoreLibrarySounds,
                                 onSelectCategory = viewModel::selectLibraryCategory,
                                 onToggleOfflineOnly = viewModel::toggleOfflineOnlyFilter,
                                 onPlayOrStopSound = viewModel::playOrStopSound,
@@ -264,6 +267,7 @@ private fun SoundVaultRoot(
                         SoundVaultTab.PC_LINK -> {
                             PcConnectScreen(
                                 state = state,
+                                micLevelFlow = viewModel.pcMicLevel,
                                 onRefreshInfo = viewModel::refreshPcLinkInfo,
                                 onStartPcLink = viewModel::startPcLink,
                                 onStopPcLink = viewModel::stopPcLink,
@@ -279,6 +283,22 @@ private fun SoundVaultRoot(
                             )
                         }
                     }
+
+                    // Sleek Floating Playback Control Bar (Volume, Repeat, Pause/Resume, Stop)
+                    FloatingPlaybackBar(
+                        isPlayingAny = state.activePlayingIds.isNotEmpty(),
+                        isPaused = state.isPlaybackPaused,
+                        loopMode = state.loopMode,
+                        volume = state.masterVolume,
+                        activeTitle = state.activeSoundTitle,
+                        onTogglePauseResume = viewModel::togglePauseResume,
+                        onToggleRepeat = viewModel::toggleLoopMode,
+                        onVolumeChange = viewModel::setMasterVolume,
+                        onStopAll = viewModel::stopAllSounds,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
                 }
             }
         }

@@ -147,9 +147,8 @@ class OfflineAudioCacheManager(
 
         for (sound in sounds) {
             if (sound.isFavorite) favCount++
-            val valid = isFileValid(sound.localFilePath)
-            if (valid) {
-                val bytes = File(sound.localFilePath!!).length().coerceAtLeast(sound.fileSizeBytes)
+            if (sound.isOfflineAvailable) {
+                val bytes = sound.fileSizeBytes.coerceAtLeast(0L)
                 totalBytes += bytes
                 cachedCount++
                 if (sound.isFavorite) {

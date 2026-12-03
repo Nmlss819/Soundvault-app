@@ -43,6 +43,16 @@ class SoundRepository(
                 dao.updateLocalCache(builtIn.id, builtIn.localFilePath, builtIn.fileSizeBytes)
             }
         }
+
+        // Load full Myinstants catalog on fresh install or upgrade from earlier versions
+        if (dao.getSoundCount() < 500) {
+            val catalog = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                BuiltInSoundPack.loadBundledMyinstantsCatalog(context)
+            }
+            catalog.chunked(500).forEach { chunk ->
+                dao.insertSoundsIgnore(chunk)
+            }
+        }
     }
 
     suspend fun searchInternet(

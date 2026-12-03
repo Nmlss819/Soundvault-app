@@ -35,6 +35,9 @@ interface SoundVaultDao {
     @Query("SELECT COUNT(*) FROM sound_folders")
     suspend fun getFolderCount(): Int
 
+    @Query("SELECT COUNT(*) FROM sound_effects")
+    suspend fun getSoundCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSound(sound: SoundEffectEntity)
 

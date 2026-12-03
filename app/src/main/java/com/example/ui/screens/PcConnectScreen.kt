@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,15 +34,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -77,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.SoundEffectEntity
 import com.example.pc.PcLinkState
 import com.example.ui.SoundVaultUiState
@@ -85,11 +83,14 @@ import com.example.ui.components.folderAccentColor
 import com.example.ui.theme.MonoTelemetryStyle
 import com.example.ui.theme.SoundVaultTheme
 import com.example.ui.theme.StudioOfflineGreen
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 @Composable
 fun PcConnectScreen(
     state: SoundVaultUiState,
+    micLevelFlow: StateFlow<Float>,
     onRefreshInfo: () -> Unit,
     onStartPcLink: () -> Unit,
     onStopPcLink: () -> Unit,
@@ -122,7 +123,7 @@ fun PcConnectScreen(
         val micGranted = results[Manifest.permission.RECORD_AUDIO] == true || hasMicPermission()
         onStartPcLink()
         if (!micGranted) {
-            onShowMessage("Mic permission declined — streaming Main-Menu Soundboard SFX to PC over Wi-Fi (SFX-only mode).")
+            onShowMessage("Mic permission declined — streaming SFX-only mode to PC.")
         }
     }
 
@@ -151,13 +152,13 @@ fun PcConnectScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 108.dp),
+            columns = GridCells.Adaptive(minSize = 104.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 880.dp)
                 .align(Alignment.TopCenter)
                 .testTag("pc_connect_grid"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -166,18 +167,18 @@ fun PcConnectScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 2.dp),
+                        .padding(top = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "PC Mic & Game VC",
+                            text = "PC Mic & VC Link",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Wi-Fi virtual mic + main-menu soundboard into PC voice chat",
+                            text = "Wi-Fi virtual microphone + soundboard for PC",
                             style = MonoTelemetryStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -196,7 +197,7 @@ fun PcConnectScreen(
                 }
             }
 
-            // 1. Wi-Fi PC Connection & Receiver Card
+            // 1. Wi-Fi Connection Card
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -207,8 +208,8 @@ fun PcConnectScreen(
                     ),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -230,7 +231,7 @@ fun PcConnectScreen(
                                         style = MaterialTheme.typography.titleSmall,
                                     )
                                     Text(
-                                        text = if (pc.wifiIp.isNotBlank()) "Phone Wi-Fi IP: ${pc.wifiIp}" else "Connect phone & PC to same Wi-Fi",
+                                        text = if (pc.wifiIp.isNotBlank()) "Phone IP: ${pc.wifiIp}" else "Join same Wi-Fi as PC",
                                         style = MonoTelemetryStyle,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -246,11 +247,7 @@ fun PcConnectScreen(
                                 },
                             ) {
                                 Text(
-                                    text = if (pc.isRunning) {
-                                        "${pc.connectedClients} PC LINKED"
-                                    } else {
-                                        "STANDBY"
-                                    },
+                                    text = if (pc.isRunning) "${pc.connectedClients} PC LINKED" else "STANDBY",
                                     style = MonoTelemetryStyle,
                                     color = if (pc.isRunning) StudioOfflineGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -277,8 +274,7 @@ fun PcConnectScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                if (pc.isRunning) "Disconnect PC Wi-Fi Mic & VC"
-                                else "Start PC Wi-Fi Mic & VC Link",
+                                if (pc.isRunning) "Disconnect PC Wi-Fi Link" else "Start PC Wi-Fi Mic & VC",
                             )
                         }
 
@@ -288,51 +284,37 @@ fun PcConnectScreen(
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "PC BROWSER / WEB RECEIVER URL",
-                                                style = MonoTelemetryStyle,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                text = pc.pcWebUrl,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.testTag("pc_web_url"),
-                                            )
-                                            Text(
-                                                text = "Low-Latency TCP PCM: ${pc.tcpStreamAddress}",
-                                                style = MonoTelemetryStyle,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { copyToClipboard("PC Link URL", pc.pcWebUrl) },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("copy_pc_url_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ContentCopy,
-                                                contentDescription = "Copy PC receiver URL",
-                                            )
-                                        }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pc.pcWebUrl,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.testTag("pc_web_url"),
+                                        )
+                                        Text(
+                                            text = "TCP Stream: ${pc.tcpStreamAddress}",
+                                            style = MonoTelemetryStyle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-
-                                    Text(
-                                        text = "Linux: curl -fsSL ${pc.pcWebUrl}/install-linux.sh | bash  •  Windows/macOS: open ${pc.pcWebUrl}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    IconButton(
+                                        onClick = { copyToClipboard("PC Link URL", pc.pcWebUrl) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("copy_pc_url_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy PC receiver URL",
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -350,13 +332,13 @@ fun PcConnectScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("PC & Linux Installer (soundvault_pc.py)")
+                            Text("PC & Zorin OS Setup Instructions")
                         }
                     }
                 }
             }
 
-            // 2. Phone Mic + Main Menu VC Mixer Card
+            // 2. Phone Mic + Mixer Card
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -364,8 +346,8 @@ fun PcConnectScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -375,6 +357,7 @@ fun PcConnectScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
                                 Icon(
                                     imageVector = if (pc.isMicMuted || !pc.isMicActive) Icons.Rounded.MicOff else Icons.Rounded.Mic,
@@ -383,18 +366,13 @@ fun PcConnectScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Phone Microphone -> PC Mic",
+                                        text = "Phone Microphone",
                                         style = MaterialTheme.typography.titleSmall,
                                     )
                                     Text(
-                                        text = when {
-                                            !pc.isRunning -> "Start link above to broadcast mic"
-                                            !pc.hasMicPermission -> "Mic permission not granted (SFX-only mode)"
-                                            pc.isMicMuted -> "Microphone muted"
-                                            else -> "Live 44.1kHz PCM voice + SFX mix"
-                                        },
+                                        text = pc.micDiagnostics,
                                         style = MonoTelemetryStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (pc.isMicActive && !pc.isMicMuted) StudioOfflineGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -415,36 +393,27 @@ fun PcConnectScreen(
                                     when {
                                         !pc.hasMicPermission -> "Allow Mic"
                                         pc.isMicMuted -> "Unmute"
-                                        else -> "Mute Mic"
+                                        else -> "Mute"
                                     },
                                 )
                             }
                         }
 
-                        // Live Microphone VU Level Meter
-                        LinearProgressIndicator(
-                            progress = { if (pc.isRunning && pc.isMicActive && !pc.isMicMuted) pc.micLevel else 0f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(999.dp)),
-                            color = StudioOfflineGreen,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        // Isolated live mic level bar (recomposes ONLY this indicator)
+                        MicLevelBar(
+                            micLevelFlow = micLevelFlow,
+                            enabled = pc.isRunning && pc.isMicActive && !pc.isMicMuted,
                         )
 
-                        // Main Menu Sound Effects -> PC Game VC Switch
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Stream Soundboard to PC VC", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    text = "Play Main-Menu Sounds in PC Game VC",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(
-                                    text = "Any sound tapped on the Soundboard tab injects directly into your PC voice chat stream.",
+                                    "Send tapped soundboard effects into PC voice chat.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -456,30 +425,15 @@ fun PcConnectScreen(
                             )
                         }
 
-                        // Local Phone Speaker Monitoring Switch
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = "Monitor SFX on Phone Speaker",
-                                        style = MaterialTheme.typography.titleSmall,
-                                    )
-                                }
+                                Text("Hear Sounds on Phone", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    text = "Turn OFF to prevent your phone mic from echoing speaker audio.",
+                                    "Turn OFF to stop speaker audio leaking into your mic.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -491,91 +445,59 @@ fun PcConnectScreen(
                             )
                         }
 
-                        // Mic & SFX Gain Sliders
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("Mic Gain", style = MaterialTheme.typography.labelMedium)
-                                Text("${(pc.micGain * 100).roundToInt()}%", style = MonoTelemetryStyle)
-                            }
-                            Slider(
-                                value = pc.micGain,
-                                onValueChange = onMicGainChange,
-                                valueRange = 0f..2f,
-                                modifier = Modifier.testTag("pc_mic_gain_slider"),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("Soundboard VC Level", style = MaterialTheme.typography.labelMedium)
-                                Text("${(pc.sfxGain * 100).roundToInt()}%", style = MonoTelemetryStyle)
-                            }
-                            Slider(
-                                value = pc.sfxGain,
-                                onValueChange = onSfxGainChange,
-                                valueRange = 0f..2f,
-                                modifier = Modifier.testTag("pc_sfx_gain_slider"),
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Mic Boost", style = MaterialTheme.typography.labelMedium)
+                            Text("${(pc.micGain * 100).roundToInt()}%", style = MonoTelemetryStyle)
                         }
+                        Slider(
+                            value = pc.micGain,
+                            onValueChange = onMicGainChange,
+                            valueRange = 0f..2f,
+                            modifier = Modifier.testTag("pc_mic_gain_slider"),
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Soundboard VC Boost", style = MaterialTheme.typography.labelMedium)
+                            Text("${(pc.sfxGain * 100).roundToInt()}%", style = MonoTelemetryStyle)
+                        }
+                        Slider(
+                            value = pc.sfxGain,
+                            onValueChange = onSfxGainChange,
+                            valueRange = 0f..2f,
+                            modifier = Modifier.testTag("pc_sfx_gain_slider"),
+                        )
                     }
                 }
             }
 
-            // 3. Quick VC Trigger Section Header
+            // 3. Quick VC Test Pads
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "PC VC Sound Test Pads",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = if (pc.lastPlayedToPcTitle != null) {
-                                "Last sent to PC VC: ${pc.lastPlayedToPcTitle}"
-                            } else {
-                                "Main-menu Soundboard & these pads share the same PC VC stream"
-                            },
-                            style = MonoTelemetryStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    FilledTonalButton(
-                        onClick = onStopAll,
-                        enabled = state.activePlayingIds.isNotEmpty() || pc.activePcSfxCount > 0,
-                        modifier = Modifier.testTag("pc_stop_all_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop all sounds",
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Stop")
-                    }
-                }
+                Text(
+                    text = if (pc.lastPlayedToPcTitle != null) {
+                        "Quick VC Pads • Last: ${pc.lastPlayedToPcTitle}"
+                    } else {
+                        "Quick VC Pads"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                )
             }
 
             items(
                 items = state.favoriteSounds,
                 key = { it.id },
+                contentType = { "pc_pad" },
             ) { sound ->
                 val isPlaying = state.activePlayingIds.contains(sound.id)
                 PcQuickSquarePad(
                     sound = sound,
                     isPlaying = isPlaying,
+                    isPaused = isPlaying && state.isPlaybackPaused,
                     isPcLive = pc.isRunning && pc.mixMainMenuSfxToPc,
                     onTap = { onPlayOrStopSound(sound) },
                 )
@@ -590,20 +512,20 @@ fun PcConnectScreen(
         val basePortal = pc.pcWebUrl.ifBlank { "http://<phone-ip>:8767" }
         AlertDialog(
             onDismissRequest = { showPcScriptDialog = false },
-            title = { Text("SoundVault PC & Linux Edition") },
+            title = { Text("SoundVault PC v2.1") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Linux (PipeWire / PulseAudio):\n" +
-                            "curl -fsSL $basePortal/install-linux.sh | bash\n" +
-                            "Auto-creates virtual mic 'SoundVault_Phone_Mic'.\n\n" +
-                            "Windows / macOS:\n" +
-                            "1. Install VB-Audio Virtual Cable (or BlackHole on Mac).\n" +
-                            "2. Open $basePortal in Chrome/Edge or run soundvault_pc.py.\n" +
-                            "3. Set Game/Discord Mic = SoundVault_Phone_Mic (Linux) or CABLE Output (Windows).",
+                        text = "Linux / Zorin OS:\n" +
+                            "Install SoundVault-PC-ZorinOS.deb or run:\n" +
+                            "curl -fsSL $basePortal/install-linux.sh | bash\n\n" +
+                            "Windows:\n" +
+                            "1. Install VB-Audio Virtual Cable.\n" +
+                            "2. Extract SoundVault-PC-Windows.zip and launch Run-SoundVault-Windows.bat.\n" +
+                            "3. Set Discord / Game Mic = SoundVault_Phone_Mic (Linux) or CABLE Output (Windows).",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Surface(
@@ -611,7 +533,7 @@ fun PcConnectScreen(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     ) {
                         Text(
-                            text = scriptPreview.take(900) + "\n...",
+                            text = scriptPreview.take(700) + "\n...",
                             style = MonoTelemetryStyle,
                             modifier = Modifier.padding(10.dp),
                         )
@@ -639,20 +561,36 @@ fun PcConnectScreen(
 }
 
 @Composable
+private fun MicLevelBar(
+    micLevelFlow: StateFlow<Float>,
+    enabled: Boolean,
+) {
+    val micLevel by micLevelFlow.collectAsStateWithLifecycle()
+    LinearProgressIndicator(
+        progress = { if (enabled) micLevel else 0f },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            .clip(RoundedCornerShape(999.dp)),
+        color = StudioOfflineGreen,
+        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
+}
+
+@Composable
 private fun PcQuickSquarePad(
     sound: SoundEffectEntity,
     isPlaying: Boolean,
+    isPaused: Boolean,
     isPcLive: Boolean,
     onTap: () -> Unit,
 ) {
     val accent = folderAccentColor(sound.colorIndex)
-    val gradientBg = Brush.verticalGradient(
-        colors = if (isPlaying) {
-            listOf(accent.copy(alpha = 0.34f), MaterialTheme.colorScheme.surfaceContainerHigh)
-        } else {
-            listOf(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.surfaceContainerLow)
-        },
-    )
+    val cardColor = if (isPlaying) {
+        accent.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
 
     Surface(
         modifier = Modifier
@@ -662,16 +600,15 @@ private fun PcQuickSquarePad(
             .clickable(onClick = onTap)
             .testTag("pc_pad_${sound.id}"),
         shape = MaterialTheme.shapes.medium,
-        color = Color.Transparent,
+        color = cardColor,
         border = BorderStroke(
             width = if (isPlaying) 2.dp else 1.dp,
-            color = if (isPlaying) accent else accent.copy(alpha = 0.42f),
+            color = if (isPlaying) accent else accent.copy(alpha = 0.36f),
         ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(gradientBg)
                 .padding(10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -685,24 +622,24 @@ private fun PcQuickSquarePad(
 
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(accent, accent.copy(alpha = 0.72f)),
-                        ),
-                    )
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                    .background(accent),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isPlaying) {
-                    AnimatedEqualizerBars(color = Color.White, maxHeight = 16.dp)
-                } else {
-                    Icon(
+                when {
+                    isPaused -> Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Paused ${sound.title}",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    isPlaying -> AnimatedEqualizerBars(color = Color.White, maxHeight = 16.dp)
+                    else -> Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = "Play ${sound.title} to PC VC",
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
@@ -735,18 +672,6 @@ private fun PcConnectScreenPreview() {
             isFavorite = true,
             colorIndex = 0,
         ),
-        SoundEffectEntity(
-            id = "s_2",
-            title = "Vine Boom",
-            description = "Boom",
-            category = "Memes",
-            sourceType = "BUILT_IN",
-            sourceUrl = "",
-            localFilePath = "/tmp/boom.wav",
-            format = "WAV",
-            isFavorite = true,
-            colorIndex = 3,
-        ),
     )
     SoundVaultTheme(darkTheme = true) {
         Surface(color = MaterialTheme.colorScheme.background) {
@@ -758,12 +683,12 @@ private fun PcConnectScreenPreview() {
                         isRunning = true,
                         isMicActive = true,
                         hasMicPermission = true,
-                        micLevel = 0.65f,
                         wifiIp = "192.168.1.42",
                         connectedClients = 1,
-                        lastPlayedToPcTitle = "MLG Airhorn",
+                        micDiagnostics = "Mic Live (44.1kHz PCM)",
                     ),
                 ),
+                micLevelFlow = MutableStateFlow(0.65f),
                 onRefreshInfo = {},
                 onStartPcLink = {},
                 onStopPcLink = {},

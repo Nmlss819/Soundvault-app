@@ -34,7 +34,7 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
             }.getOrDefault(emptyList())
 
             if (myinstantsResults.size >= 8) {
-                return@runCatching myinstantsResults.distinctBy { it.sourceUrl }.take(40)
+                return@runCatching myinstantsResults.distinctBy { it.sourceUrl }.take(150)
             }
 
             // 2. Fallback / Supplement: Wikimedia Commons & Internet Archive if Myinstants returned few hits
@@ -48,40 +48,54 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
 
                 (myinstantsResults + wmResults + iaResults)
                     .distinctBy { it.sourceUrl }
-                    .take(40)
+                    .take(150)
             }
         }
     }
 
-    private fun fetchFromMyinstants(
+    private suspend fun fetchFromMyinstants(
         query: String,
         categoryHint: String,
-    ): List<SoundEffectEntity> {
+    ): List<SoundEffectEntity> = coroutineScope {
         val urlsToTry = buildMyinstantsUrls(query, categoryHint)
-        for (targetUrl in urlsToTry) {
-            val request = Request.Builder()
-                .url(targetUrl)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-                )
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .build()
-
-            val parsed = runCatching {
-                okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use emptyList()
-                    val html = response.body?.string() ?: return@use emptyList()
-                    parseMyinstantsHtml(html, categoryHint)
-                }
-            }.getOrDefault(emptyList())
-
-            if (parsed.isNotEmpty()) {
-                return parsed
-            }
+        val primaryBase = urlsToTry.firstOrNull() ?: return@coroutineScope emptyList()
+        val pagedUrls = (1..3).map { page ->
+            if (primaryBase.contains("?")) "$primaryBase&page=$page" else "$primaryBase?page=$page"
         }
-        return emptyList()
+        val combined = pagedUrls.map { url ->
+            async { fetchSingleMyinstantsPage(url, categoryHint) }
+        }.awaitAll().flatten().distinctBy { it.sourceUrl }
+
+        if (combined.isNotEmpty()) return@coroutineScope combined.take(150)
+
+        for (fallbackUrl in urlsToTry.drop(1)) {
+            val parsed = fetchSingleMyinstantsPage(fallbackUrl, categoryHint)
+            if (parsed.isNotEmpty()) return@coroutineScope parsed.take(150)
+        }
+        emptyList()
+    }
+
+    private fun fetchSingleMyinstantsPage(
+        targetUrl: String,
+        categoryHint: String,
+    ): List<SoundEffectEntity> {
+        val request = Request.Builder()
+            .url(targetUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+            )
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+
+        return runCatching {
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val html = response.body?.string() ?: return@use emptyList()
+                parseMyinstantsHtml(html, categoryHint)
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun buildMyinstantsUrls(query: String, categoryHint: String): List<String> {
@@ -202,7 +216,7 @@ class InternetSoundService(private val okHttpClient: OkHttpClient) {
                 folderId = null,
                 colorIndex = colorIdx,
             )
-            if (results.size >= 40) break
+            if (results.size >= 60) break
         }
         return results
     }

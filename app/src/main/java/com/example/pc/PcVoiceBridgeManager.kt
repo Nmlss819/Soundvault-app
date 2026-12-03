@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import com.example.data.model.SoundEffectEntity
 import com.example.data.storage.OfflineAudioCacheManager
@@ -34,8 +36,10 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class PcLinkState(
@@ -47,13 +51,13 @@ data class PcLinkState(
     val monitorSfxLocallyOnPhone: Boolean = true,
     val micGain: Float = 1.0f,
     val sfxGain: Float = 1.0f,
-    val micLevel: Float = 0f,
     val wifiIp: String = "",
     val webPort: Int = 8767,
     val tcpPcmPort: Int = 8766,
     val connectedClients: Int = 0,
     val activePcSfxCount: Int = 0,
     val lastPlayedToPcTitle: String? = null,
+    val micDiagnostics: String = "Standby",
     val errorMessage: String? = null,
 ) {
     val pcWebUrl: String
@@ -64,13 +68,11 @@ data class PcLinkState(
 }
 
 /**
- * Wi-Fi Virtual Microphone & Soundboard VC Bridge.
- *
- * Captures the phone's microphone via AudioRecord, mixes in real-time PCM from any sound
- * effect played in the main menu / soundboard, and streams 44.1 kHz 16-bit mono PCM over Wi-Fi
- * to both:
- *  - Raw TCP PCM clients (low latency, port 8766) for the desktop `soundvault_pc.py` receiver
- *  - HTTP WAV stream + interactive Web PC Receiver (port 8767) usable in Chrome/Edge/VLC/OBS
+ * Wi-Fi Virtual Microphone & Soundboard VC Bridge (v2.1):
+ * - Non-blocking per-client outbound audio queues so Wi-Fi stalls never block AudioRecord.
+ * - Clean AudioRecord initialization with backoff + VOICE_RECOGNITION/MIC fallback + NoiseSuppressor.
+ * - Isolated `micLevelFlow` so high-frequency VU updates never trigger app-wide Compose lag.
+ * - Supports real-time Pause/Resume, Repeat, and Master Volume syncing for streamed SFX.
  */
 class PcVoiceBridgeManager(
     private val context: Context,
@@ -86,7 +88,12 @@ class PcVoiceBridgeManager(
     )
     val state: StateFlow<PcLinkState> = _state.asStateFlow()
 
+    // Dedicated high-frequency VU meter flow so UI screens outside the meter never recompose
+    private val _micLevelFlow = MutableStateFlow(0f)
+    val micLevelFlow: StateFlow<Float> = _micLevelFlow.asStateFlow()
+
     var getFavoritesSnapshot: () -> List<SoundEffectEntity> = { emptyList() }
+    var getLibraryCatalogSnapshot: () -> List<SoundEffectEntity> = { emptyList() }
     var onRemoteTriggerSound: (String) -> String? = { null }
     var onRemoteStopAll: () -> Unit = {}
 
@@ -94,19 +101,63 @@ class PcVoiceBridgeManager(
         val id: String,
         val title: String,
         val samples: ShortArray,
-        val loop: Boolean,
+        @Volatile var loop: Boolean,
         val pitchStep: Double,
         var cursor: Double = 0.0,
     )
 
-    private class StreamClient(
+    private inner class StreamClient(
         val socket: Socket,
         val output: OutputStream,
-    )
+    ) {
+        // 30 frames * 20ms = 600ms max buffer; drop oldest frame if congested to stay real-time
+        val queue = ArrayBlockingQueue<ByteArray>(30)
+        @Volatile var closed = false
+
+        val writerJob: Job = scope.launch {
+            try {
+                while (isActive && !closed && !socket.isClosed) {
+                    val frame = queue.take()
+                    if (closed || frame.isEmpty()) break
+                    output.write(frame)
+                    if (queue.isEmpty()) {
+                        output.flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Client disconnected
+            } finally {
+                close()
+            }
+        }
+
+        fun enqueueFrame(frame: ByteArray) {
+            if (closed) return
+            if (!queue.offer(frame)) {
+                queue.poll()
+                queue.offer(frame)
+            }
+        }
+
+        fun close() {
+            if (closed) return
+            closed = true
+            queue.clear()
+            queue.offer(ByteArray(0))
+            runCatching { socket.close() }
+            streamClients.remove(this)
+            updateClientCount()
+        }
+    }
 
     private val activeSfx = CopyOnWriteArrayList<ActiveSfxClip>()
-    private val decodedPcmCache = ConcurrentHashMap<String, ShortArray>()
+    private val decodedPcmCache = object : LinkedHashMap<String, ShortArray>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ShortArray>?): Boolean = size > 24
+    }
     private val streamClients = CopyOnWriteArrayList<StreamClient>()
+
+    @Volatile private var isSfxPaused = false
+    @Volatile private var masterVolume = 1.0f
 
     private var mixerJob: Job? = null
     private var tcpAcceptJob: Job? = null
@@ -138,14 +189,23 @@ class PcVoiceBridgeManager(
         preferredTcpPort: Int = 8766,
         preferredWebPort: Int = 8767,
     ) {
-        if (_state.value.isRunning) return
+        if (_state.value.isRunning) {
+            refreshNetworkAndPermission()
+            return
+        }
         val hasMic = checkMicPermission()
         val ip = findLocalIpv4Address() ?: "127.0.0.1"
 
-        val tcpSocket = runCatching { ServerSocket(preferredTcpPort) }
-            .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
-        val webSocket = runCatching { ServerSocket(preferredWebPort) }
-            .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
+        val tcpSocket = runCatching {
+            ServerSocket(preferredTcpPort).apply { reuseAddress = true }
+        }.getOrElse {
+            runCatching { ServerSocket(0) }.getOrNull()
+        }
+        val webSocket = runCatching {
+            ServerSocket(preferredWebPort).apply { reuseAddress = true }
+        }.getOrElse {
+            runCatching { ServerSocket(0) }.getOrNull()
+        }
 
         if (tcpSocket == null || webSocket == null) {
             runCatching { tcpSocket?.close() }
@@ -153,6 +213,7 @@ class PcVoiceBridgeManager(
             _state.update {
                 it.copy(
                     isRunning = false,
+                    micDiagnostics = "Port unavailable",
                     errorMessage = "Could not open Wi-Fi audio bridge ports.",
                 )
             }
@@ -169,6 +230,7 @@ class PcVoiceBridgeManager(
                 wifiIp = ip,
                 tcpPcmPort = tcpSocket.localPort,
                 webPort = webSocket.localPort,
+                micDiagnostics = if (hasMic) "Initializing mic..." else "SFX-only (allow Mic)",
                 errorMessage = null,
             )
         }
@@ -176,7 +238,11 @@ class PcVoiceBridgeManager(
         tcpAcceptJob = scope.launch {
             while (isActive && !tcpSocket.isClosed) {
                 val client = runCatching { tcpSocket.accept() }.getOrNull() ?: break
-                runCatching { client.tcpNoDelay = true }
+                runCatching {
+                    client.tcpNoDelay = true
+                    client.keepAlive = true
+                    client.sendBufferSize = 16384
+                }
                 val stream = runCatching { client.getOutputStream() }.getOrNull()
                 if (stream != null) {
                     streamClients.add(StreamClient(client, stream))
@@ -212,23 +278,33 @@ class PcVoiceBridgeManager(
         runCatching { webServerSocket?.close() }
         webServerSocket = null
 
-        streamClients.forEach { runCatching { it.socket.close() } }
+        streamClients.toList().forEach { it.close() }
         streamClients.clear()
         activeSfx.clear()
+        isSfxPaused = false
+        _micLevelFlow.value = 0f
 
         _state.update {
             it.copy(
                 isRunning = false,
                 isMicActive = false,
-                micLevel = 0f,
                 connectedClients = 0,
                 activePcSfxCount = 0,
+                micDiagnostics = "Standby",
             )
         }
     }
 
     fun setMicMuted(muted: Boolean) {
-        _state.update { it.copy(isMicMuted = muted) }
+        _state.update {
+            it.copy(
+                isMicMuted = muted,
+                micDiagnostics = if (muted) "Mic muted" else it.micDiagnostics,
+            )
+        }
+        if (muted) {
+            _micLevelFlow.value = 0f
+        }
     }
 
     fun setMixMainMenuSfxToPc(enabled: Boolean) {
@@ -247,6 +323,18 @@ class PcVoiceBridgeManager(
         _state.update { it.copy(sfxGain = gain.coerceIn(0f, 2.0f)) }
     }
 
+    fun setMasterVolume(vol: Float) {
+        masterVolume = vol.coerceIn(0f, 1f)
+    }
+
+    fun setSfxPaused(paused: Boolean) {
+        isSfxPaused = paused
+    }
+
+    fun setLoopingForActive(loop: Boolean) {
+        activeSfx.forEach { it.loop = loop }
+    }
+
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
     }
@@ -260,6 +348,7 @@ class PcVoiceBridgeManager(
         val current = _state.value
         if (!current.isRunning || !current.mixMainMenuSfxToPc) return
 
+        isSfxPaused = false
         if (!overlapMode) {
             activeSfx.clear()
         } else {
@@ -293,11 +382,14 @@ class PcVoiceBridgeManager(
 
     fun stopAllSfxForPc() {
         activeSfx.clear()
+        isSfxPaused = false
         _state.update { it.copy(activePcSfxCount = 0) }
     }
 
     private suspend fun resolveDecodedSamples(sound: SoundEffectEntity): ShortArray? {
-        decodedPcmCache[sound.id]?.let { return it }
+        synchronized(decodedPcmCache) {
+            decodedPcmCache[sound.id]?.let { return it }
+        }
 
         var localFile = sound.localFilePath?.let { File(it) }
             ?.takeIf { it.exists() && it.length() > 64L }
@@ -311,10 +403,9 @@ class PcVoiceBridgeManager(
 
         val file = localFile ?: return null
         val decoded = PcmAudioDecoder.decodeToMono44100(file) ?: return null
-        if (decodedPcmCache.size > 24) {
-            decodedPcmCache.clear()
+        synchronized(decodedPcmCache) {
+            decodedPcmCache[sound.id] = decoded
         }
-        decodedPcmCache[sound.id] = decoded
         return decoded
     }
 
@@ -322,23 +413,43 @@ class PcVoiceBridgeManager(
     private fun runAudioMixLoop() {
         val frameSamples = 882 // 20 ms at 44,100 Hz
         val micShortBuf = ShortArray(frameSamples)
-        val outBytes = ByteArray(frameSamples * 2)
 
         var audioRecord: AudioRecord? = null
+        var noiseSuppressor: NoiseSuppressor? = null
+        var echoCanceler: AcousticEchoCanceler? = null
         var micInitialized = false
+        var lastInitAttemptMs = 0L
+
+        fun releaseRecorder() {
+            runCatching { noiseSuppressor?.release() }
+            noiseSuppressor = null
+            runCatching { echoCanceler?.release() }
+            echoCanceler = null
+            runCatching {
+                audioRecord?.stop()
+                audioRecord?.release()
+            }
+            audioRecord = null
+            micInitialized = false
+            _micLevelFlow.value = 0f
+            _state.update { it.copy(isMicActive = false) }
+        }
 
         fun ensureMicRecorder(): AudioRecord? {
+            val permNow = checkMicPermission()
             val st = _state.value
-            val wantMic = st.hasMicPermission && !st.isMicMuted
+            if (permNow != st.hasMicPermission) {
+                _state.update { it.copy(hasMicPermission = permNow) }
+            }
+
+            val wantMic = permNow && !st.isMicMuted
             if (!wantMic) {
                 if (audioRecord != null) {
-                    runCatching {
-                        audioRecord?.stop()
-                        audioRecord?.release()
-                    }
-                    audioRecord = null
-                    micInitialized = false
-                    _state.update { it.copy(isMicActive = false, micLevel = 0f) }
+                    releaseRecorder()
+                }
+                val diag = if (!permNow) "Permission needed (SFX-only)" else "Mic muted"
+                if (st.micDiagnostics != diag) {
+                    _state.update { it.copy(micDiagnostics = diag) }
                 }
                 return null
             }
@@ -347,41 +458,67 @@ class PcVoiceBridgeManager(
                 return audioRecord
             }
 
+            // Rate-limit failed retries (never spin 50x/sec creating AudioRecord!)
+            val now = System.currentTimeMillis()
+            if (now - lastInitAttemptMs < 1500L) {
+                return null
+            }
+            lastInitAttemptMs = now
+
             val minBuf = AudioRecord.getMinBufferSize(
                 PcmAudioDecoder.TARGET_SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(frameSamples * 4)
+            ).coerceAtLeast(frameSamples * 6)
 
-            val recorder = runCatching {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    PcmAudioDecoder.TARGET_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf,
-                ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                    ?: AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
+            val candidateSources = listOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            )
+
+            for (source in candidateSources) {
+                val recorder = runCatching {
+                    AudioRecord(
+                        source,
                         PcmAudioDecoder.TARGET_SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
                         minBuf,
                     )
-            }.getOrNull()
+                }.getOrNull()
 
-            if (recorder != null && recorder.state == AudioRecord.STATE_INITIALIZED) {
-                val started = runCatching { recorder.startRecording(); true }.getOrDefault(false)
-                if (started) {
-                    audioRecord = recorder
-                    micInitialized = true
-                    _state.update { it.copy(isMicActive = true) }
-                    return recorder
+                if (recorder != null && recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    val started = runCatching { recorder.startRecording(); true }.getOrDefault(false)
+                    if (started) {
+                        audioRecord = recorder
+                        micInitialized = true
+                        runCatching {
+                            if (NoiseSuppressor.isAvailable()) {
+                                noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                            }
+                            if (AcousticEchoCanceler.isAvailable()) {
+                                echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                            }
+                        }
+                        _state.update {
+                            it.copy(
+                                isMicActive = true,
+                                micDiagnostics = "Mic Live (44.1kHz PCM)",
+                            )
+                        }
+                        return recorder
+                    }
                 }
+                runCatching { recorder?.release() }
             }
 
-            runCatching { recorder?.release() }
-            _state.update { it.copy(isMicActive = false) }
+            _state.update {
+                it.copy(
+                    isMicActive = false,
+                    micDiagnostics = "Mic busy — retrying...",
+                )
+            }
             return null
         }
 
@@ -396,7 +533,14 @@ class PcVoiceBridgeManager(
 
                 var micSamplesRead = 0
                 if (rec != null) {
-                    micSamplesRead = rec.read(micShortBuf, 0, frameSamples).coerceAtLeast(0)
+                    val readResult = rec.read(micShortBuf, 0, frameSamples)
+                    if (readResult < 0) {
+                        // AudioRecord error (e.g., audio focus/hardware interrupted) -> clean recovery
+                        releaseRecorder()
+                        _state.update { it.copy(micDiagnostics = "Reconnecting mic...") }
+                    } else {
+                        micSamplesRead = readResult
+                    }
                     nextFrameDeadlineNs = System.nanoTime() + 20_000_000L
                 } else {
                     nextFrameDeadlineNs += 20_000_000L
@@ -411,7 +555,14 @@ class PcVoiceBridgeManager(
                 var sumSquares = 0.0
                 val finishedClips = mutableListOf<ActiveSfxClip>()
                 val micGain = if (rec != null && !st.isMicMuted) st.micGain else 0f
-                val sfxGain = if (st.mixMainMenuSfxToPc) st.sfxGain else 0f
+                val effectiveSfxGain = if (st.mixMainMenuSfxToPc && !isSfxPaused) {
+                    st.sfxGain * masterVolume
+                } else {
+                    0f
+                }
+
+                val hasClients = streamClients.isNotEmpty()
+                val frameOut = if (hasClients) ByteArray(frameSamples * 2) else null
 
                 for (i in 0 until frameSamples) {
                     val rawMic = if (i < micSamplesRead) micShortBuf[i].toFloat() else 0f
@@ -419,28 +570,39 @@ class PcVoiceBridgeManager(
                     sumSquares += (scaledMic * scaledMic).toDouble()
 
                     var sfxSum = 0f
-                    for (clip in activeSfx) {
-                        val idx = clip.cursor.toInt()
-                        if (idx in clip.samples.indices) {
-                            sfxSum += clip.samples[idx].toFloat()
-                            clip.cursor += clip.pitchStep
-                            if (clip.cursor >= clip.samples.size) {
-                                if (clip.loop) {
-                                    clip.cursor = 0.0
-                                } else {
-                                    finishedClips.add(clip)
+                    if (!isSfxPaused && activeSfx.isNotEmpty()) {
+                        for (clip in activeSfx) {
+                            val idx = clip.cursor.toInt()
+                            if (idx in clip.samples.indices) {
+                                sfxSum += clip.samples[idx].toFloat()
+                                clip.cursor += clip.pitchStep
+                                if (clip.cursor >= clip.samples.size) {
+                                    if (clip.loop) {
+                                        clip.cursor = 0.0
+                                    } else {
+                                        finishedClips.add(clip)
+                                    }
                                 }
+                            } else {
+                                finishedClips.add(clip)
                             }
-                        } else {
-                            finishedClips.add(clip)
                         }
                     }
 
-                    val mixed = (scaledMic + sfxSum * sfxGain)
-                        .toInt()
-                        .coerceIn(-32768, 32767)
-                    outBytes[i * 2] = (mixed and 0xFF).toByte()
-                    outBytes[i * 2 + 1] = ((mixed shr 8) and 0xFF).toByte()
+                    if (frameOut != null) {
+                        val combined = scaledMic + sfxSum * effectiveSfxGain
+                        // Gentle soft limiter above ±28,000 prevents harsh digital crackle when talking over loud SFX
+                        val limited = if (abs(combined) > 28000f) {
+                            val excess = abs(combined) - 28000f
+                            val sign = if (combined >= 0f) 1f else -1f
+                            sign * (28000f + excess / (1f + excess / 4767f))
+                        } else {
+                            combined
+                        }
+                        val mixed = limited.toInt().coerceIn(-32768, 32767)
+                        frameOut[i * 2] = (mixed and 0xFF).toByte()
+                        frameOut[i * 2 + 1] = ((mixed shr 8) and 0xFF).toByte()
+                    }
                 }
 
                 if (finishedClips.isNotEmpty()) {
@@ -449,34 +611,20 @@ class PcVoiceBridgeManager(
                 }
 
                 tickCounter++
-                if (tickCounter % 3 == 0) {
-                    val rms = sqrt(sumSquares / frameSamples.toDouble()).toFloat() / 9000f
-                    levelSmoothed = (levelSmoothed * 0.6f + rms.coerceIn(0f, 1f) * 0.4f)
-                    _state.update { it.copy(micLevel = if (rec != null) levelSmoothed else 0f) }
+                if (tickCounter % 4 == 0) {
+                    val rms = sqrt(sumSquares / frameSamples.toDouble()).toFloat() / 8500f
+                    levelSmoothed = (levelSmoothed * 0.55f + rms.coerceIn(0f, 1f) * 0.45f)
+                    _micLevelFlow.value = if (rec != null) levelSmoothed else 0f
                 }
 
-                if (streamClients.isNotEmpty()) {
-                    val dead = mutableListOf<StreamClient>()
+                if (frameOut != null && streamClients.isNotEmpty()) {
                     for (client in streamClients) {
-                        try {
-                            client.output.write(outBytes)
-                            client.output.flush()
-                        } catch (_: Exception) {
-                            dead.add(client)
-                        }
-                    }
-                    if (dead.isNotEmpty()) {
-                        dead.forEach { runCatching { it.socket.close() } }
-                        streamClients.removeAll(dead.toSet())
-                        updateClientCount()
+                        client.enqueueFrame(frameOut)
                     }
                 }
             }
         } finally {
-            runCatching {
-                audioRecord?.stop()
-                audioRecord?.release()
-            }
+            releaseRecorder()
         }
     }
 
@@ -486,6 +634,7 @@ class PcVoiceBridgeManager(
 
     private fun handleWebClient(client: Socket) {
         try {
+            client.soTimeout = 4000
             val reader = BufferedReader(InputStreamReader(client.getInputStream()))
             val requestLine = reader.readLine()
             if (requestLine == null) {
@@ -498,8 +647,11 @@ class PcVoiceBridgeManager(
 
             when (path) {
                 "/stream.wav" -> {
-                    // Keep socket open for continuous live WAV audio stream
-                    runCatching { client.tcpNoDelay = true }
+                    runCatching {
+                        client.soTimeout = 0
+                        client.tcpNoDelay = true
+                        client.keepAlive = true
+                    }
                     val out = client.getOutputStream()
                     val headers = (
                         "HTTP/1.1 200 OK\r\n" +
@@ -514,6 +666,11 @@ class PcVoiceBridgeManager(
                     streamClients.add(StreamClient(client, out))
                     updateClientCount()
                     return
+                }
+
+                "/ping" -> {
+                    writeSimpleHttpResponse(client, "200 OK", "application/json", """{"ok":true,"version":"2.1"}""")
+                    runCatching { client.close() }
                 }
 
                 "/install-linux.sh" -> {
@@ -563,14 +720,35 @@ class PcVoiceBridgeManager(
                 }
 
                 "/sounds" -> {
+                    val params = parseQueryParams(query)
+                    val scope = params["scope"]?.lowercase() ?: "favorites"
+                    val q = params["q"]?.trim()?.lowercase().orEmpty()
+                    val limit = params["limit"]?.toIntOrNull()?.coerceIn(1, 300) ?: 180
+
+                    val sourceList = if (scope == "all" || q.isNotBlank()) {
+                        val all = getLibraryCatalogSnapshot().ifEmpty { getFavoritesSnapshot() }
+                        val filtered = if (q.isBlank()) {
+                            all
+                        } else {
+                            all.filter { s ->
+                                s.title.lowercase().contains(q) ||
+                                    s.category.lowercase().contains(q)
+                            }
+                        }
+                        filtered.sortedByDescending { it.isFavorite }.take(limit)
+                    } else {
+                        getFavoritesSnapshot()
+                    }
+
                     val jsonArr = JSONArray()
-                    getFavoritesSnapshot().forEach { s ->
+                    sourceList.forEach { s ->
                         jsonArr.put(
                             JSONObject().apply {
                                 put("id", s.id)
                                 put("title", s.title)
                                 put("category", s.category)
                                 put("format", s.format)
+                                put("isFavorite", s.isFavorite)
                             },
                         )
                     }
@@ -608,6 +786,7 @@ class PcVoiceBridgeManager(
                 "/status" -> {
                     val st = _state.value
                     val obj = JSONObject().apply {
+                        put("version", "2.1")
                         put("isRunning", st.isRunning)
                         put("isMicActive", st.isMicActive)
                         put("isMicMuted", st.isMicMuted)
@@ -615,6 +794,7 @@ class PcVoiceBridgeManager(
                         put("connectedClients", st.connectedClients)
                         put("activePcSfxCount", st.activePcSfxCount)
                         put("lastPlayedToPcTitle", st.lastPlayedToPcTitle ?: "")
+                        put("micDiagnostics", st.micDiagnostics)
                         put("sampleRate", PcmAudioDecoder.TARGET_SAMPLE_RATE)
                     }
                     writeSimpleHttpResponse(client, "200 OK", "application/json", obj.toString())
@@ -691,7 +871,7 @@ class PcVoiceBridgeManager(
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1" />
-              <title>SoundVault PC — Install &amp; Wi-Fi Game Mic</title>
+              <title>SoundVault PC v2.1 — Install &amp; Wi-Fi Game Mic</title>
               <style>
                 :root { color-scheme: dark; }
                 * { box-sizing: border-box; }
@@ -713,7 +893,7 @@ class PcVoiceBridgeManager(
                 .cmd { background: #090b10; border: 1px solid #2a3147; border-radius: 12px; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: ui-monospace, monospace; font-size: 12.5px; color: #00e5ff; overflow-x: auto; margin: 8px 0; }
                 select { background: #1c2132; color: #fff; border: 1px solid #38405c; border-radius: 10px; padding: 9px 12px; min-width: 240px; }
                 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 10px; }
-                .pad { aspect-ratio: 1 / 1; background: linear-gradient(180deg, #1d2233, #141824); border: 1px solid #333a54; border-radius: 16px; color: #fff; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; cursor: pointer; }
+                .pad { aspect-ratio: 1 / 1; background: #181c2b; border: 1px solid #333a54; border-radius: 16px; color: #fff; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; cursor: pointer; }
                 .pad:hover { border-color: #ff6337; }
                 .pad:active { transform: scale(0.96); }
                 .cat { font-size: 10px; color: #00e5ff; font-family: monospace; text-transform: uppercase; }
@@ -724,7 +904,7 @@ class PcVoiceBridgeManager(
             </head>
             <body>
               <div class="hero">
-                <span class="badge">LIVE ON WI-FI • $host:$httpPort</span>
+                <span class="badge">v2.1 LIVE ON WI-FI • $host:$httpPort</span>
                 <div class="row">
                   <div>
                     <h1>SoundVault PC Edition</h1>
@@ -749,7 +929,7 @@ class PcVoiceBridgeManager(
                     <code id="cmd-linux">curl -fsSL http://$host:$httpPort/install-linux.sh | bash</code>
                     <button class="btn" onclick="copyCmd('cmd-linux', this)">Copy</button>
                   </div>
-                  <p class="sub">Works on Ubuntu, Fedora, Arch, and SteamOS. Auto-creates <code>SoundVault_Phone_Mic</code> for Discord &amp; game VC.</p>
+                  <p class="sub">Works on Ubuntu, Zorin OS, Fedora, Arch, and SteamOS. Auto-creates <code>SoundVault_Phone_Mic</code>.</p>
                 </div>
                 <div id="os-windows" class="os-panel">
                   <div class="cmd">
@@ -787,14 +967,65 @@ class PcVoiceBridgeManager(
                 <audio id="liveAudio" crossorigin="anonymous"></audio>
               </div>
 
-              <div class="grid">$padsHtml</div>
+              <div class="panel">
+                <div class="row" style="margin-bottom:12px;">
+                  <strong>Soundboard &amp; Full 4,100+ Library</strong>
+                  <div class="row" style="gap:8px;">
+                    <input id="padSearch" placeholder="Search 4,100+ sounds..." oninput="debouncedLoadPads()" style="background:#090b10;border:1px solid #303750;color:#fff;border-radius:10px;padding:8px 12px;min-width:210px;" />
+                    <button id="scopeBtn" class="btn btn-dark" onclick="toggleScope()">Showing: Favorites</button>
+                  </div>
+                </div>
+                <div id="padGrid" class="grid">$padsHtml</div>
+              </div>
 
               <script>
                 const audio = document.getElementById('liveAudio');
                 const btn = document.getElementById('connectBtn');
                 const statusLine = document.getElementById('statusLine');
                 const sinkSelect = document.getElementById('sinkSelect');
+                const padGrid = document.getElementById('padGrid');
+                const padSearch = document.getElementById('padSearch');
+                const scopeBtn = document.getElementById('scopeBtn');
                 let connected = false;
+                let scopeMode = 'favorites';
+                let searchTimer = null;
+
+                function toggleScope() {
+                  scopeMode = scopeMode === 'favorites' ? 'all' : 'favorites';
+                  scopeBtn.textContent = scopeMode === 'all' ? 'Showing: All 4,100+ Sounds' : 'Showing: Favorites';
+                  loadPads();
+                }
+
+                function debouncedLoadPads() {
+                  clearTimeout(searchTimer);
+                  searchTimer = setTimeout(loadPads, 220);
+                }
+
+                async function loadPads() {
+                  try {
+                    const q = (padSearch.value || '').trim();
+                    const effectiveScope = q.length > 0 ? 'all' : scopeMode;
+                    const res = await fetch('/sounds?scope=' + encodeURIComponent(effectiveScope) + '&q=' + encodeURIComponent(q) + '&limit=160');
+                    const items = await res.json();
+                    padGrid.innerHTML = '';
+                    items.forEach(s => {
+                      const b = document.createElement('button');
+                      b.className = 'pad';
+                      b.onclick = () => triggerPad(s.id);
+                      const cat = document.createElement('span');
+                      cat.className = 'cat';
+                      cat.textContent = s.category || 'SFX';
+                      const name = document.createElement('span');
+                      name.className = 'name';
+                      name.textContent = s.title || 'Sound';
+                      const pill = document.createElement('span');
+                      pill.className = 'pill';
+                      pill.textContent = 'PLAY IN VC';
+                      b.append(cat, name, pill);
+                      padGrid.appendChild(b);
+                    });
+                  } catch (e) {}
+                }
 
                 function showOs(os, tabEl) {
                   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -883,7 +1114,7 @@ class PcVoiceBridgeManager(
             BIN_DIR="${'$'}HOME/.local/bin"
             DESKTOP_DIR="${'$'}HOME/.local/share/applications"
 
-            echo "==> Installing SoundVault PC Edition for Linux (PipeWire / PulseAudio)..."
+            echo "==> Installing SoundVault PC Edition v2.1 for Linux (PipeWire / PulseAudio)..."
             if command -v apt-get >/dev/null 2>&1; then
               sudo apt-get update -qq
               sudo apt-get install -y python3 python3-venv python3-tk libportaudio2 pulseaudio-utils curl
@@ -926,9 +1157,9 @@ class PcVoiceBridgeManager(
         return """
             #!/usr/bin/env python3
             \"\"\"
-            SoundVault PC Companion Receiver (Linux PipeWire/PulseAudio, Windows VB-Cable, macOS)
-            Streams your Android phone mic + main-menu soundboard effects over Wi-Fi
-            directly into a virtual microphone for Discord, Steam, CS2, Valorant, and OBS.
+            SoundVault PC Companion Receiver v2.1 (Linux PipeWire/PulseAudio, Windows VB-Cable, macOS)
+            Creates SoundVault_Phone_Mic BEFORE initializing audio drivers, auto-reconnects over Wi-Fi,
+            and streams low-latency 44.1kHz PCM mic + soundboard audio into Discord/Steam/OBS.
             \"\"\"
             import os
             import platform
@@ -936,7 +1167,7 @@ class PcVoiceBridgeManager(
             import socket
             import subprocess
             import sys
-            import sounddevice as sd
+            import time
 
             PHONE_IP = "$host"
             PCM_PORT = $tcpPort
@@ -956,9 +1187,14 @@ class PcVoiceBridgeManager(
                     sources = subprocess.check_output(["pactl", "list", "short", "sources"], text=True)
                     if "SoundVault_Virtual_Mic" not in sources:
                         subprocess.check_call(["pactl", "load-module", "module-remap-source", "master=SoundVault_Sink.monitor", "source_name=SoundVault_Virtual_Mic", 'source_properties=device.description="SoundVault_Phone_Mic"'])
-                    os.environ.setdefault("PULSE_SINK", "SoundVault_Sink")
+                    os.environ["PULSE_SINK"] = "SoundVault_Sink"
                 except Exception:
                     pass
+
+            if IS_LINUX:
+                setup_linux_virtual_mic()
+
+            import sounddevice as sd
 
             def pick_output_device():
                 devices = sd.query_devices()
@@ -982,7 +1218,6 @@ class PcVoiceBridgeManager(
 
             def main():
                 if IS_LINUX:
-                    setup_linux_virtual_mic()
                     print("Linux Virtual Mic active: SoundVault_Phone_Mic (PipeWire/PulseAudio)")
                 host = input(f"Phone Wi-Fi IP [{PHONE_IP}]: ").strip() or PHONE_IP
                 port_str = input(f"TCP PCM Port [{PCM_PORT}]: ").strip()
@@ -990,26 +1225,42 @@ class PcVoiceBridgeManager(
                 out_dev = pick_output_device()
 
                 print(f"\nConnecting to SoundVault Phone Mic & VC at {host}:{port}...")
-                sock = socket.create_connection((host, port), timeout=10)
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                print("CONNECTED! Phone mic + Soundboard effects are now live in PC VC.")
-                print(f"Installer & Web Console: http://{host}:{HTTP_PORT}")
-
-                with sd.RawOutputStream(
-                    samplerate=SAMPLE_RATE,
-                    channels=CHANNELS,
-                    dtype="int16",
-                    device=out_dev,
-                    blocksize=882,
-                ) as stream:
-                    while True:
-                        buf = bytearray()
-                        while len(buf) < FRAME_BYTES:
-                            chunk = sock.recv(FRAME_BYTES - len(buf))
-                            if not chunk:
-                                raise ConnectionError("Phone closed stream.")
-                            buf.extend(chunk)
-                        stream.write(bytes(buf))
+                while True:
+                    sock = None
+                    try:
+                        sock = socket.create_connection((host, port), timeout=5)
+                        sock.settimeout(4.0)
+                        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                        print("CONNECTED! Phone mic + Soundboard effects are live in PC VC.")
+                        print(f"Installer & Web Console: http://{host}:{HTTP_PORT}")
+                        with sd.RawOutputStream(
+                            samplerate=SAMPLE_RATE,
+                            channels=CHANNELS,
+                            dtype="int16",
+                            device=out_dev,
+                            blocksize=882,
+                            latency="low",
+                        ) as stream:
+                            while True:
+                                buf = bytearray()
+                                while len(buf) < FRAME_BYTES:
+                                    chunk = sock.recv(FRAME_BYTES - len(buf))
+                                    if not chunk:
+                                        raise ConnectionError("Phone closed stream.")
+                                    buf.extend(chunk)
+                                stream.write(bytes(buf))
+                    except KeyboardInterrupt:
+                        raise
+                    except Exception as exc:
+                        print(f"Connection interrupted ({exc}) — reconnecting in 1.5s...")
+                        time.sleep(1.5)
+                    finally:
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except Exception:
+                                pass
 
             if __name__ == "__main__":
                 try:
@@ -1025,24 +1276,42 @@ class PcVoiceBridgeManager(
     private fun findLocalIpv4Address(): String? {
         return runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            val prioritized = interfaces.sortedByDescending { iface ->
-                when {
-                    iface.name.startsWith("wlan") -> 3
-                    iface.name.startsWith("ap") -> 2
-                    iface.name.startsWith("eth") -> 1
-                    else -> 0
-                }
-            }
-            for (iface in prioritized) {
+            val candidates = mutableListOf<Pair<Int, String>>()
+            for (iface in interfaces) {
                 if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                val ifaceScore = when {
+                    name.startsWith("wlan") -> 100
+                    name.startsWith("swlan") || name.startsWith("ap") -> 90
+                    name.startsWith("eth") || name.startsWith("en") -> 80
+                    name.startsWith("rndis") || name.startsWith("usb") -> 70
+                    name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun") || name.startsWith("ppp") -> 5
+                    else -> 30
+                }
                 for (addr in iface.inetAddresses) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return@runCatching addr.hostAddress
+                        val ip = addr.hostAddress ?: continue
+                        val lanBonus = if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) 20 else 0
+                        candidates += (ifaceScore + lanBonus) to ip
                     }
                 }
             }
-            null
+            candidates.maxByOrNull { it.first }?.second
         }.getOrNull()
+    }
+
+    private fun parseQueryParams(query: String): Map<String, String> {
+        if (query.isBlank()) return emptyMap()
+        return query.split("&").mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx <= 0) {
+                null
+            } else {
+                val k = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrDefault("")
+                val v = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrDefault("")
+                k to v
+            }
+        }.toMap()
     }
 
     private fun escapeHtml(input: String): String = input

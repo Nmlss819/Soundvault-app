@@ -18,7 +18,6 @@ import com.example.game.GamePlaybackService
 import com.example.game.InstalledGameInfo
 import com.example.pc.PcLinkState
 import com.example.pc.PcMicStreamService
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,6 +25,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -43,6 +45,10 @@ data class SoundVaultUiState(
     val folders: List<SoundFolderEntity> = emptyList(),
     val favoriteSounds: List<SoundEffectEntity> = emptyList(),
     val allLibrarySounds: List<SoundEffectEntity> = emptyList(),
+    val filteredLibrarySounds: List<SoundEffectEntity> = emptyList(),
+    val filteredLibraryTotalCount: Int = 0,
+    val canLoadMoreLibrary: Boolean = false,
+    val libraryCategoryCounts: Map<String, Int> = emptyMap(),
     val selectedFolderFilter: String = FOLDER_ALL,
     val selectedLibraryCategory: String = "All",
     val searchQuery: String = "",
@@ -50,6 +56,9 @@ data class SoundVaultUiState(
     val isSearchingInternet: Boolean = false,
     val internetStatusMessage: String? = null,
     val activePlayingIds: Set<String> = emptySet(),
+    val isPlaybackPaused: Boolean = false,
+    val masterVolume: Float = 1.0f,
+    val activeSoundTitle: String? = null,
     val downloadingIds: Set<String> = emptySet(),
     val pitchRate: Float = 1.0f,
     val loopMode: Boolean = false,
@@ -92,6 +101,7 @@ private data class ControlsState(
     val selectedFolderFilter: String = SoundVaultUiState.FOLDER_ALL,
     val selectedLibraryCategory: String = "All",
     val searchQuery: String = "",
+    val exploreDisplayLimit: Int = 120,
     val internetSearchIds: Set<String> = emptySet(),
     val isSearchingInternet: Boolean = false,
     val internetStatusMessage: String? = null,
@@ -123,6 +133,23 @@ private data class AccountMetaState(
     val showAccountSheet: Boolean = false,
 )
 
+private data class PlaybackMeta(
+    val activeIds: Set<String>,
+    val isPaused: Boolean,
+    val volume: Float,
+    val activeTitle: String?,
+    val playError: String?,
+)
+
+private data class ProcessedLibraryBundle(
+    val allSounds: List<SoundEffectEntity>,
+    val filteredSounds: List<SoundEffectEntity>,
+    val totalFilteredCount: Int,
+    val canLoadMore: Boolean,
+    val categoryCounts: Map<String, Int>,
+    val stats: OfflineStorageStats,
+)
+
 class SoundVaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -141,6 +168,8 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         ),
     )
 
+    val pcMicLevel: StateFlow<Float> = pcVoiceBridgeManager.micLevelFlow
+
     private var searchDebounceJob: Job? = null
     private var cloudFoldersJob: Job? = null
     private var cloudSoundsJob: Job? = null
@@ -153,23 +182,77 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         onRemoteStopAll = { stopAllSounds() },
     )
 
+    private val libraryQueryFlow = controls.map {
+        Triple(it.searchQuery, it.selectedLibraryCategory, it.offlineOnlyFilter) to it.exploreDisplayLimit
+    }.distinctUntilChanged()
+
+    // Heavy filtering, category counts, and storage stats run off the Main thread on Dispatchers.Default
+    private val processedLibraryFlow = combine(
+        repository.allSounds,
+        libraryQueryFlow,
+    ) { allSounds, (filters, limit) ->
+        val (rawQuery, category, offlineOnly) = filters
+        val q = rawQuery.trim().lowercase()
+        val categoryCounts = HashMap<String, Int>(16)
+        val filteredAll = ArrayList<SoundEffectEntity>(if (q.isBlank()) minOf(allSounds.size, limit + 1) else 128)
+        var totalMatching = 0
+
+        for (sound in allSounds) {
+            categoryCounts[sound.category] = (categoryCounts[sound.category] ?: 0) + 1
+
+            val matchesCategory = category == "All" || sound.category.equals(category, ignoreCase = true)
+            if (!matchesCategory) continue
+
+            if (offlineOnly && !sound.isOfflineAvailable) continue
+
+            val matchesQuery = q.isEmpty() ||
+                sound.title.contains(q, ignoreCase = true) ||
+                sound.category.contains(q, ignoreCase = true)
+            if (!matchesQuery) continue
+
+            totalMatching++
+            if (filteredAll.size < limit) {
+                filteredAll.add(sound)
+            }
+        }
+
+        val stats = repository.computeStorageStats(allSounds)
+        ProcessedLibraryBundle(
+            allSounds = allSounds,
+            filteredSounds = filteredAll,
+            totalFilteredCount = totalMatching,
+            canLoadMore = totalMatching > filteredAll.size,
+            categoryCounts = categoryCounts,
+            stats = stats,
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val playbackMetaFlow = combine(
+        playbackEngine.activePlayingIds,
+        playbackEngine.isPaused,
+        playbackEngine.volume,
+        playbackEngine.activeTitle,
+        playbackEngine.playbackError,
+    ) { activeIds, isPaused, vol, activeTitle, playError ->
+        PlaybackMeta(activeIds, isPaused, vol, activeTitle, playError)
+    }
+
     private val dataFlow = combine(
         repository.folders,
         repository.favoriteSounds,
-        repository.allSounds,
-        playbackEngine.activePlayingIds,
+        processedLibraryFlow,
+        playbackMetaFlow,
         repository.downloadingIds,
-    ) { folders, favorites, allSounds, playingIds, downloadingIds ->
-        DataBundle(folders, favorites, allSounds, playingIds, downloadingIds)
+    ) { folders, favorites, libraryBundle, playbackMeta, downloadingIds ->
+        DataBundle(folders, favorites, libraryBundle, playbackMeta, downloadingIds)
     }
 
     private val runtimeMetaFlow = combine(
-        playbackEngine.playbackError,
         gameBridgeServer.state,
         pcVoiceBridgeManager.state,
         accountMeta,
-    ) { playError, bridgeState, pcState, acctState ->
-        RuntimeMetaBundle(playError, bridgeState, pcState, acctState)
+    ) { bridgeState, pcState, acctState ->
+        RuntimeMetaBundle(bridgeState, pcState, acctState)
     }
 
     val uiState: StateFlow<SoundVaultUiState> = combine(
@@ -177,28 +260,36 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         controls,
         runtimeMetaFlow,
     ) { data, ctrl, meta ->
-        val stats = repository.computeStorageStats(data.allSounds)
         val acct = meta.acctState
+        val lib = data.libraryBundle
+        val pm = data.playbackMeta
         SoundVaultUiState(
             isInitializing = ctrl.isInitializing,
             folders = data.folders,
             favoriteSounds = data.favorites,
-            allLibrarySounds = data.allSounds,
+            allLibrarySounds = lib.allSounds,
+            filteredLibrarySounds = lib.filteredSounds,
+            filteredLibraryTotalCount = lib.totalFilteredCount,
+            canLoadMoreLibrary = lib.canLoadMore,
+            libraryCategoryCounts = lib.categoryCounts,
             selectedFolderFilter = ctrl.selectedFolderFilter,
             selectedLibraryCategory = ctrl.selectedLibraryCategory,
             searchQuery = ctrl.searchQuery,
             internetSearchIds = ctrl.internetSearchIds,
             isSearchingInternet = ctrl.isSearchingInternet,
             internetStatusMessage = ctrl.internetStatusMessage,
-            activePlayingIds = data.playingIds,
+            activePlayingIds = pm.activeIds,
+            isPlaybackPaused = pm.isPaused,
+            masterVolume = pm.volume,
+            activeSoundTitle = pm.activeTitle,
             downloadingIds = data.downloadingIds,
             pitchRate = ctrl.pitchRate,
             loopMode = ctrl.loopMode,
             overlapMode = ctrl.overlapMode,
             isDarkTheme = ctrl.isDarkTheme,
             offlineOnlyFilter = ctrl.offlineOnlyFilter,
-            storageStats = stats,
-            snackbarMessage = ctrl.snackbarMessage ?: meta.playError ?: meta.pcState.errorMessage,
+            storageStats = lib.stats,
+            snackbarMessage = ctrl.snackbarMessage ?: pm.playError ?: meta.pcState.errorMessage,
             gameMixMode = ctrl.gameMixMode,
             installedGames = ctrl.installedGames,
             selectedGamePackage = ctrl.selectedGamePackage,
@@ -227,6 +318,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         pcVoiceBridgeManager.getFavoritesSnapshot = { uiState.value.favoriteSounds }
+        pcVoiceBridgeManager.getLibraryCatalogSnapshot = { uiState.value.allLibrarySounds }
         pcVoiceBridgeManager.onRemoteTriggerSound = { soundId -> triggerRemoteSoundById(soundId) }
         pcVoiceBridgeManager.onRemoteStopAll = { stopAllSounds() }
 
@@ -235,7 +327,9 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
             controls.update { it.copy(isInitializing = false) }
             refreshGameConnectInfo()
             pcVoiceBridgeManager.refreshNetworkAndPermission()
-            fetchInternetSounds(query = "", category = "All", silent = true)
+            if (repository.getAllSoundsSnapshot().size < 500) {
+                fetchInternetSounds(query = "", category = "All", silent = true)
+            }
         }
 
         viewModelScope.launch {
@@ -278,7 +372,6 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
 
         cloudRepository.upsertUserProfile(user)
 
-        // Complete any pending action requested before login
         val pendingFav = accountMeta.value.pendingFirstFavoriteSound
         when (pendingActionAfterLogin) {
             PendingAuthAction.FAVORITE_SOUND -> {
@@ -300,7 +393,6 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
             PendingAuthAction.NONE -> Unit
         }
 
-        // Push local custom folders & favorites up so local session merges cleanly
         viewModelScope.launch {
             syncLocalBoardUpToCloud(user.uid)
         }
@@ -612,11 +704,11 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
 
             val msg = if (nowFav) {
                 when {
-                    localOnlyNote -> "Saved \"${sound.title}\" on this device (Log in anytime to sync across devices)"
+                    localOnlyNote -> "Saved \"${sound.title}\" on this device (Log in anytime to sync)"
                     uid != null -> "Saved \"${sound.title}\" to your cloud Soundboard"
                     sound.sourceUrl.isNotBlank() && !sound.isOfflineAvailable ->
-                        "Added \"${sound.title}\" to Soundboard & caching offline"
-                    else -> "Added \"${sound.title}\" to Soundboard (Offline Ready)"
+                        "Added \"${sound.title}\" & caching offline"
+                    else -> "Added \"${sound.title}\" to Soundboard"
                 }
             } else {
                 "Removed \"${sound.title}\" from Soundboard"
@@ -625,7 +717,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // --- Playback & Soundboard Management ---
+    // --- Playback, Volume, Pause, Repeat & Soundboard Management ---
 
     private fun triggerRemoteSoundById(soundId: String): String? {
         val current = uiState.value
@@ -669,6 +761,16 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repository.recordPlayback(sound.id)
         }
+    }
+
+    fun setMasterVolume(volume: Float) {
+        playbackEngine.setVolume(volume)
+        pcVoiceBridgeManager.setMasterVolume(volume)
+    }
+
+    fun togglePauseResume() {
+        val pausedNow = playbackEngine.togglePauseResume()
+        pcVoiceBridgeManager.setSfxPaused(pausedNow)
     }
 
     fun stopSound(soundId: String) {
@@ -736,14 +838,18 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onSearchQueryChange(query: String) {
-        controls.update { it.copy(searchQuery = query) }
+        controls.update { it.copy(searchQuery = query, exploreDisplayLimit = 120) }
         searchDebounceJob?.cancel()
-        if (query.trim().length >= 2) {
+        if (query.trim().length >= 3) {
             searchDebounceJob = viewModelScope.launch {
-                delay(550)
-                fetchInternetSounds(query = query, category = controls.value.selectedLibraryCategory, silent = false)
+                delay(650)
+                fetchInternetSounds(query = query, category = controls.value.selectedLibraryCategory, silent = true)
             }
         }
+    }
+
+    fun loadMoreLibrarySounds() {
+        controls.update { it.copy(exploreDisplayLimit = it.exploreDisplayLimit + 150) }
     }
 
     fun triggerInternetSearch() {
@@ -758,14 +864,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun selectLibraryCategory(category: String) {
-        controls.update { it.copy(selectedLibraryCategory = category) }
-        viewModelScope.launch {
-            fetchInternetSounds(
-                query = controls.value.searchQuery,
-                category = category,
-                silent = category == "All" && controls.value.searchQuery.isBlank(),
-            )
-        }
+        controls.update { it.copy(selectedLibraryCategory = category, exploreDisplayLimit = 120) }
     }
 
     private suspend fun fetchInternetSounds(query: String, category: String, silent: Boolean) {
@@ -773,19 +872,14 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         val result = repository.searchInternet(query, category)
         result.fold(
             onSuccess = { sounds ->
-                val hasMyinstants = sounds.any { it.sourceType == "MYINSTANTS" }
                 controls.update { state ->
                     state.copy(
                         isSearchingInternet = false,
                         internetSearchIds = if (query.isNotBlank()) sounds.map { it.id }.toSet() else state.internetSearchIds,
                         internetStatusMessage = if (!silent && sounds.isEmpty()) {
-                            "No remote matches for \"$query\". Showing local library."
+                            "No extra web matches for \"$query\". Showing local 4,100+ library."
                         } else if (!silent && sounds.isNotEmpty()) {
-                            if (hasMyinstants) {
-                                "Loaded ${sounds.size} instant buttons from Myinstants"
-                            } else {
-                                "Loaded ${sounds.size} sounds from web audio archives"
-                            }
+                            "Loaded ${sounds.size} instant buttons from Myinstants"
                         } else null,
                     )
                 }
@@ -795,7 +889,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
                     state.copy(
                         isSearchingInternet = false,
                         internetStatusMessage = if (!silent) {
-                            "Offline or network unavailable — showing cached & built-in sounds"
+                            "Offline — searching built-in & bundled 4,100+ library"
                         } else null,
                     )
                 }
@@ -807,7 +901,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val res = repository.downloadForOffline(sound)
             res.fold(
-                onSuccess = { showSnackbar("\"${sound.title}\" saved for offline playback") },
+                onSuccess = { showSnackbar("\"${sound.title}\" saved offline") },
                 onFailure = { e -> showSnackbar("Download failed: ${e.localizedMessage ?: "Check network"}") },
             )
         }
@@ -815,7 +909,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     fun downloadAllFavoritesOffline() {
         viewModelScope.launch {
-            showSnackbar("Caching all missing favorites for offline playback...")
+            showSnackbar("Caching all missing favorites offline...")
             repository.downloadAllMissingFavorites()
             showSnackbar("All favorites are offline-ready")
         }
@@ -825,8 +919,8 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val cleared = repository.pruneNonFavoriteCache()
             showSnackbar(
-                if (cleared > 0) "Cleared $cleared temporary non-favorite cached sounds"
-                else "No temporary non-favorite cache files to clear",
+                if (cleared > 0) "Cleared $cleared temporary cached sounds"
+                else "No temporary cache files to clear",
             )
         }
     }
@@ -843,7 +937,10 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun toggleLoopMode() {
-        controls.update { it.copy(loopMode = !it.loopMode) }
+        val nextLoop = !controls.value.loopMode
+        controls.update { it.copy(loopMode = nextLoop) }
+        playbackEngine.setLoopingForActive(nextLoop)
+        pcVoiceBridgeManager.setLoopingForActive(nextLoop)
     }
 
     fun toggleOverlapMode() {
@@ -851,7 +948,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun toggleOfflineOnlyFilter() {
-        controls.update { it.copy(offlineOnlyFilter = !it.offlineOnlyFilter) }
+        controls.update { it.copy(offlineOnlyFilter = !it.offlineOnlyFilter, exploreDisplayLimit = 120) }
     }
 
     fun toggleDarkTheme() {
@@ -882,7 +979,7 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         val next = !controls.value.gameMixMode
         controls.update { it.copy(gameMixMode = next) }
         showSnackbar(
-            if (next) "Game Audio Mix enabled: pads layer over active games"
+            if (next) "Game Audio Mix enabled"
             else "Standard Media Mode enabled",
         )
     }
@@ -957,7 +1054,12 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
     // --- PC Wi-Fi Mic & VC Link Actions ---
 
     fun refreshPcLinkInfo() {
+        val hadPerm = pcVoiceBridgeManager.state.value.hasMicPermission
         pcVoiceBridgeManager.refreshNetworkAndPermission()
+        val nowPerm = pcVoiceBridgeManager.state.value.hasMicPermission
+        if (pcVoiceBridgeManager.state.value.isRunning && !hadPerm && nowPerm) {
+            runCatching { PcMicStreamService.startService(getApplication()) }
+        }
     }
 
     fun startPcLink() {
@@ -989,8 +1091,8 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
         val next = !pcVoiceBridgeManager.state.value.mixMainMenuSfxToPc
         pcVoiceBridgeManager.setMixMainMenuSfxToPc(next)
         showSnackbar(
-            if (next) "Main-menu sounds will play into PC Game VC"
-            else "Main-menu sounds will play locally only",
+            if (next) "Main-menu sounds stream into PC VC"
+            else "Main-menu sounds play locally only",
         )
     }
 
@@ -1044,13 +1146,12 @@ class SoundVaultViewModel(application: Application) : AndroidViewModel(applicati
     private data class DataBundle(
         val folders: List<SoundFolderEntity>,
         val favorites: List<SoundEffectEntity>,
-        val allSounds: List<SoundEffectEntity>,
-        val playingIds: Set<String>,
+        val libraryBundle: ProcessedLibraryBundle,
+        val playbackMeta: PlaybackMeta,
         val downloadingIds: Set<String>,
     )
 
     private data class RuntimeMetaBundle(
-        val playError: String?,
         val bridgeState: GameBridgeState,
         val pcState: PcLinkState,
         val acctState: AccountMetaState,

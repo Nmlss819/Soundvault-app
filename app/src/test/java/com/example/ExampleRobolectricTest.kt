@@ -36,7 +36,7 @@ class ExampleRobolectricTest {
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun `builtin sound pack generates files and PCM decoder decodes wav for PC VC`() = runBlocking {
+    fun `builtin sound pack generates files and bundled catalog loads 4000 plus sounds`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val entities = BuiltInSoundPack.generateAndBuildEntities(context)
         assertEquals(24, entities.size)
@@ -45,6 +45,10 @@ class ExampleRobolectricTest {
         val pcm = PcmAudioDecoder.decodeToMono44100(File(airhorn.localFilePath!!))
         assertNotNull(pcm)
         assertTrue(pcm!!.size > 8000)
+
+        val catalog = BuiltInSoundPack.loadBundledMyinstantsCatalog(context)
+        assertTrue("Expected 4000+ bundled Myinstants sounds, got ${catalog.size}", catalog.size >= 4000)
+        assertTrue(catalog.all { it.sourceUrl.startsWith("https://www.myinstants.com/") })
     }
 
     @Test
@@ -155,10 +159,29 @@ class ExampleRobolectricTest {
             }
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("soundboard_pc_vc_badge").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("floating_playback_bar").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("floating_pause_resume_button").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("floating_repeat_button").performClick()
+            composeTestRule.onNodeWithTag("floating_mute_button").performClick()
+            composeTestRule.onNodeWithTag("floating_mute_button").performClick()
+            composeTestRule.onNodeWithTag("floating_volume_slider").assertIsDisplayed()
             composeTestRule.onNodeWithTag("sound_pad_builtin_explosion").performClick()
             composeTestRule.waitForIdle()
         } finally {
             com.example.data.SoundVaultAppContainer.getInstance(app).pcVoiceBridgeManager.stop()
         }
+    }
+
+    @Test
+    fun `playback engine supports volume control pause resume and stop`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = com.example.data.SoundVaultAppContainer.getInstance(context)
+        val engine = container.playbackEngine
+        engine.setVolume(0.42f)
+        assertEquals(0.42f, engine.volume.value, 0.001f)
+        engine.setVolume(1.5f)
+        assertEquals(1.0f, engine.volume.value, 0.001f)
+        engine.stopAll()
+        assertTrue(engine.activePlayingIds.value.isEmpty())
     }
 }

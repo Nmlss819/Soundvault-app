@@ -120,4 +120,39 @@ object BuiltInSoundPack {
             )
         }
     }
+
+    fun loadBundledMyinstantsCatalog(context: Context): List<SoundEffectEntity> {
+        return runCatching {
+            val jsonStr = context.assets.open("myinstants_catalog.json")
+                .bufferedReader()
+                .use { it.readText() }
+            val array = org.json.JSONArray(jsonStr)
+            val list = ArrayList<SoundEffectEntity>(array.length())
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val url = obj.optString("url", "")
+                val title = obj.optString("title", "").trim()
+                if (url.isBlank() || title.isBlank()) continue
+                val category = obj.optString("category", "Memes").ifBlank { "Memes" }
+                val format = obj.optString("format", "MP3").ifBlank { "MP3" }
+                val colorIndex = obj.optInt("colorIndex", kotlin.math.abs(title.hashCode()) % 8)
+                list += SoundEffectEntity(
+                    id = "mi_${kotlin.math.abs(url.hashCode())}",
+                    title = title,
+                    description = "Myinstants instant button • $category",
+                    category = category,
+                    sourceType = "MYINSTANTS",
+                    sourceUrl = url,
+                    localFilePath = null,
+                    fileSizeBytes = 0L,
+                    durationMs = 0L,
+                    format = format,
+                    isFavorite = false,
+                    folderId = null,
+                    colorIndex = colorIndex,
+                )
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
 }

@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -36,12 +35,14 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,19 +57,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.BuiltInSoundPack
 import com.example.data.model.SoundEffectEntity
 import com.example.ui.SoundVaultUiState
@@ -84,6 +81,7 @@ fun ExploreLibraryScreen(
     state: SoundVaultUiState,
     onSearchQueryChange: (String) -> Unit,
     onTriggerInternetSearch: () -> Unit,
+    onLoadMore: () -> Unit,
     onSelectCategory: (String) -> Unit,
     onToggleOfflineOnly: () -> Unit,
     onPlayOrStopSound: (SoundEffectEntity) -> Unit,
@@ -96,64 +94,109 @@ fun ExploreLibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
-
-    val filteredSounds = remember(
-        state.allLibrarySounds,
-        state.searchQuery,
-        state.selectedLibraryCategory,
-        state.offlineOnlyFilter,
-    ) {
-        val q = state.searchQuery.trim().lowercase()
-        state.allLibrarySounds.filter { sound ->
-            val matchesCategory = state.selectedLibraryCategory == "All" ||
-                sound.category.equals(state.selectedLibraryCategory, ignoreCase = true)
-            val matchesOffline = !state.offlineOnlyFilter || sound.isOfflineAvailable
-            val matchesQuery = q.isBlank() ||
-                sound.title.lowercase().contains(q) ||
-                sound.description.lowercase().contains(q) ||
-                sound.category.lowercase().contains(q)
-            matchesCategory && matchesOffline && matchesQuery
-        }
-    }
-
-    val categoryCounts = remember(state.allLibrarySounds) {
-        state.allLibrarySounds.groupingBy { it.category }.eachCount()
-    }
+    val filteredSounds = state.filteredLibrarySounds
+    val categoryCounts = state.libraryCategoryCounts
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 108.dp),
+            columns = GridCells.Adaptive(minSize = 104.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 880.dp)
                 .align(Alignment.TopCenter)
                 .testTag("explore_library_grid"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Hero Studio Banner
+            // Compact Header Row
             item(span = { GridItemSpan(maxLineSpan) }) {
-                ExploreHeroBanner(
-                    totalCount = state.allLibrarySounds.size,
-                    offlineCount = state.storageStats.totalCachedCount,
-                    onOpenStorageSheet = onOpenStorageSheet,
-                    onRequestUploadSound = onRequestUploadSound,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sound Library",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "${state.allLibrarySounds.size} Myinstants & offline sounds",
+                            style = MonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRequestUploadSound)
+                                .testTag("library_upload_sound_button"),
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudUpload,
+                                    contentDescription = "Upload custom sound",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text("Upload", style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenStorageSheet),
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Storage,
+                                    contentDescription = "Open storage manager",
+                                    tint = StudioOfflineGreen,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "${state.storageStats.totalCachedCount}",
+                                    style = MonoTelemetryStyle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            // Search Bar + Internet Search Trigger
+            // Search Bar
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = onSearchQueryChange,
                         placeholder = {
                             Text(
-                                "Search Myinstants & offline sounds...",
+                                "Search ${state.allLibrarySounds.size} sounds...",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -227,19 +270,13 @@ fun ExploreLibraryScreen(
                 }
             }
 
-            // Categorized Library Folders Strip
+            // Sleek Single-Row Category Pills
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "CATEGORIZED FOLDERS",
-                            style = MonoTelemetryStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item {
                         FilterChip(
                             selected = state.offlineOnlyFilter,
                             onClick = onToggleOfflineOnly,
@@ -255,51 +292,34 @@ fun ExploreLibraryScreen(
                             modifier = Modifier.testTag("offline_only_filter_chip"),
                         )
                     }
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(BuiltInSoundPack.libraryCategories) { category ->
-                            val isSelected = state.selectedLibraryCategory == category
-                            val count = if (category == "All") {
-                                state.allLibrarySounds.size
-                            } else {
-                                categoryCounts[category] ?: 0
-                            }
-                            CategoryFolderCard(
-                                category = category,
-                                count = count,
-                                isSelected = isSelected,
-                                onClick = { onSelectCategory(category) },
-                            )
+                    items(BuiltInSoundPack.libraryCategories, key = { it }) { category ->
+                        val isSelected = state.selectedLibraryCategory == category
+                        val count = if (category == "All") {
+                            state.allLibrarySounds.size
+                        } else {
+                            categoryCounts[category] ?: 0
                         }
+                        CategoryPillChip(
+                            category = category,
+                            count = count,
+                            isSelected = isSelected,
+                            onClick = { onSelectCategory(category) },
+                        )
                     }
                 }
             }
 
-            // Section Title
+            // Results Count Line
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (state.selectedLibraryCategory == "All") {
-                            "All Instant Buttons (${filteredSounds.size})"
-                        } else {
-                            "${state.selectedLibraryCategory} (${filteredSounds.size})"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    if (state.searchQuery.isNotBlank()) {
-                        Text(
-                            text = "Tap globe to search web",
-                            style = MonoTelemetryStyle,
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                    }
-                }
+                Text(
+                    text = if (state.selectedLibraryCategory == "All") {
+                        "Showing ${filteredSounds.size} of ${state.filteredLibraryTotalCount} sounds"
+                    } else {
+                        "${state.selectedLibraryCategory}: ${filteredSounds.size} of ${state.filteredLibraryTotalCount}"
+                    },
+                    style = MonoTelemetryStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             if (filteredSounds.isEmpty() && !state.isSearchingInternet) {
@@ -319,22 +339,14 @@ fun ExploreLibraryScreen(
                                 imageVector = Icons.Rounded.Public,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(36.dp),
                             )
-                            Text(
-                                text = "No matching sounds cached locally",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = "Search Myinstants & global audio archives to stream or save new instant buttons offline.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text("No local matches", style = MaterialTheme.typography.titleMedium)
                             Button(
                                 onClick = onTriggerInternetSearch,
                                 modifier = Modifier.testTag("empty_search_web_button"),
                             ) {
-                                Text("Search Myinstants")
+                                Text("Search Myinstants Online")
                             }
                         }
                     }
@@ -344,6 +356,7 @@ fun ExploreLibraryScreen(
             items(
                 items = filteredSounds,
                 key = { it.id },
+                contentType = { "library_pad" },
             ) { sound ->
                 val isPlaying = state.activePlayingIds.contains(sound.id)
                 val isDownloading = state.downloadingIds.contains(sound.id)
@@ -351,150 +364,36 @@ fun ExploreLibraryScreen(
                 LibrarySquarePad(
                     sound = sound,
                     isPlaying = isPlaying,
+                    isPaused = isPlaying && state.isPlaybackPaused,
                     isDownloading = isDownloading,
                     onPlayOrStop = {
-                        if (isPlaying) onStopSound(sound.id) else onPlayOrStopSound(sound)
+                        if (isPlaying && !state.isPlaybackPaused) onStopSound(sound.id) else onPlayOrStopSound(sound)
                     },
                     onToggleFavorite = { onToggleFavorite(sound) },
                     onDownloadOffline = { onDownloadOffline(sound) },
                     onRemoveOfflineCache = { onRemoveOfflineCache(sound) },
                 )
             }
-        }
-    }
-}
 
-@Composable
-private fun ExploreHeroBanner(
-    totalCount: Int,
-    offlineCount: Int,
-    onOpenStorageSheet: () -> Unit,
-    onRequestUploadSound: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp)
-            .height(126.dp)
-            .clip(MaterialTheme.shapes.large),
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_soundboard_hero_1796241498133),
-            contentDescription = "SoundVault global studio hardware sampler banner",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xE60E1017),
-                            Color(0x990E1017),
-                            Color(0x4D0E1017),
-                        ),
-                    ),
-                ),
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        text = "MYINSTANTS + VAULT",
-                        style = MonoTelemetryStyle,
-                        color = Color(0xFF00E5FF),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
+            if (state.canLoadMoreLibrary) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    FilledTonalButton(
+                        onClick = onLoadMore,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onRequestUploadSound)
-                            .testTag("library_upload_sound_button"),
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .testTag("load_more_library_button"),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudUpload,
-                                contentDescription = "Upload custom sound",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "Upload",
-                                style = MonoTelemetryStyle,
-                                color = Color.White,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onOpenStorageSheet),
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Storage,
-                                contentDescription = "Open storage manager",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "$offlineCount Offline",
-                                style = MonoTelemetryStyle,
-                                color = Color.White,
-                            )
-                        }
+                        Text("Load More Sounds (${state.filteredLibraryTotalCount - filteredSounds.size} remaining)")
                     }
                 }
-            }
-
-            Column {
-                Text(
-                    text = "Explore Sound Effects",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                )
-                Text(
-                    text = "$totalCount instant buttons • Tap heart to save offline",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                )
             }
         }
     }
 }
 
 @Composable
-private fun CategoryFolderCard(
+private fun CategoryPillChip(
     category: String,
     count: Int,
     isSelected: Boolean,
@@ -503,57 +402,27 @@ private fun CategoryFolderCard(
     val colorIndex = remember(category) { kotlin.math.abs(category.hashCode()) % 8 }
     val accent = if (category == "All") MaterialTheme.colorScheme.primary else folderAccentColor(colorIndex)
 
-    Surface(
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
-            .testTag("library_category_${category.lowercase().replace(" ", "_")}"),
-        shape = MaterialTheme.shapes.medium,
-        color = if (isSelected) accent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant,
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(accent.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = categoryIcon(category),
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            Column {
-                Text(
-                    text = category,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "$count",
-                    style = MonoTelemetryStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
+    FilterChip(
+        selected = isSelected,
+        onClick = onClick,
+        leadingIcon = {
+            Icon(
+                imageVector = categoryIcon(category),
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp),
+            )
+        },
+        label = { Text("$category ($count)") },
+        modifier = Modifier.testTag("library_category_${category.lowercase().replace(" ", "_")}"),
+    )
 }
 
 @Composable
 private fun LibrarySquarePad(
     sound: SoundEffectEntity,
     isPlaying: Boolean,
+    isPaused: Boolean,
     isDownloading: Boolean,
     onPlayOrStop: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -561,13 +430,11 @@ private fun LibrarySquarePad(
     onRemoveOfflineCache: () -> Unit,
 ) {
     val accent = folderAccentColor(sound.colorIndex)
-    val gradientBg = Brush.verticalGradient(
-        colors = if (isPlaying) {
-            listOf(accent.copy(alpha = 0.34f), MaterialTheme.colorScheme.surfaceContainerHigh)
-        } else {
-            listOf(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.surfaceContainerLow)
-        },
-    )
+    val cardColor = if (isPlaying) {
+        accent.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
 
     Surface(
         modifier = Modifier
@@ -577,136 +444,107 @@ private fun LibrarySquarePad(
             .clickable(onClick = onPlayOrStop)
             .testTag("library_sound_${sound.id}"),
         shape = MaterialTheme.shapes.medium,
-        color = Color.Transparent,
+        color = cardColor,
         border = BorderStroke(
             width = if (isPlaying) 2.dp else 1.dp,
-            color = if (isPlaying) accent else accent.copy(alpha = 0.38f),
+            color = if (isPlaying) accent else accent.copy(alpha = 0.34f),
         ),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(gradientBg)
                 .padding(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Top Row: Offline Cache Icon & Favorite Heart
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (isDownloading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else if (sound.isOfflineAvailable) {
-                        Icon(
-                            imageVector = if (sound.sourceType == "BUILT_IN") {
-                                Icons.Rounded.OfflinePin
-                            } else {
-                                Icons.Rounded.DeleteSweep
-                            },
-                            contentDescription = "Offline ready",
-                            tint = StudioOfflineGreen,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .let { mod ->
-                                    if (sound.sourceType != "BUILT_IN") {
-                                        mod.clickable(onClick = onRemoveOfflineCache)
-                                    } else mod
-                                }
-                                .testTag("offline_ready_${sound.id}"),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDownload,
-                            contentDescription = "Download ${sound.title} offline",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable(onClick = onDownloadOffline)
-                                .testTag("download_offline_${sound.id}"),
-                        )
-                    }
-
+                if (isDownloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else if (sound.isOfflineAvailable) {
                     Icon(
-                        imageVector = if (sound.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (sound.isFavorite) {
-                            "Remove ${sound.title} from Soundboard"
+                        imageVector = if (sound.sourceType == "BUILT_IN") {
+                            Icons.Rounded.OfflinePin
                         } else {
-                            "Favorite ${sound.title} to Soundboard"
+                            Icons.Rounded.DeleteSweep
                         },
-                        tint = if (sound.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        contentDescription = "Offline ready",
+                        tint = StudioOfflineGreen,
                         modifier = Modifier
-                            .size(20.dp)
-                            .clickable(onClick = onToggleFavorite)
-                            .testTag("favorite_toggle_${sound.id}"),
+                            .size(18.dp)
+                            .let { mod ->
+                                if (sound.sourceType != "BUILT_IN") {
+                                    mod.clickable(onClick = onRemoveOfflineCache)
+                                } else mod
+                            }
+                            .testTag("offline_ready_${sound.id}"),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDownload,
+                        contentDescription = "Download ${sound.title} offline",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(onClick = onDownloadOffline)
+                            .testTag("download_offline_${sound.id}"),
                     )
                 }
 
-                // Center 3D Tactile Myinstants-Style Play Dome
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    accent,
-                                    accent.copy(alpha = 0.72f),
-                                ),
-                            ),
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                        .testTag("library_play_${sound.id}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isPlaying) {
-                        AnimatedEqualizerBars(color = Color.White, maxHeight = 16.dp)
+                Icon(
+                    imageVector = if (sound.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (sound.isFavorite) {
+                        "Remove ${sound.title} from Soundboard"
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play ${sound.title}",
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
+                        "Favorite ${sound.title} to Soundboard"
+                    },
+                    tint = if (sound.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable(onClick = onToggleFavorite)
+                        .testTag("favorite_toggle_${sound.id}"),
+                )
+            }
 
-                // Bottom Title & Source Tag
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = sound.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+                    .testTag("library_play_${sound.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    isPaused -> Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Paused ${sound.title}",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
                     )
-                    val sourceLabel = when (sound.sourceType) {
-                        "BUILT_IN" -> "Offline"
-                        "MYINSTANTS" -> "Myinstants"
-                        "INTERNET_ARCHIVE" -> "Archive"
-                        "USER_UPLOAD", "USER_UPLOAD_URL" -> "Uploaded"
-                        else -> "Web"
-                    }
-                    Text(
-                        text = sourceLabel,
-                        style = MonoTelemetryStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                    isPlaying -> AnimatedEqualizerBars(color = Color.White, maxHeight = 16.dp)
+                    else -> Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${sound.title}",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
+
+            Text(
+                text = sound.title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -739,20 +577,6 @@ private fun ExploreLibraryScreenPreview() {
             isFavorite = true,
             colorIndex = 2,
         ),
-        SoundEffectEntity(
-            id = "mi_3",
-            title = "8-Bit Coin",
-            description = "Retro coin chime",
-            category = "Games",
-            sourceType = "BUILT_IN",
-            sourceUrl = "",
-            localFilePath = "/tmp/coin.wav",
-            fileSizeBytes = 24_000,
-            durationMs = 550,
-            format = "WAV",
-            isFavorite = true,
-            colorIndex = 1,
-        ),
     )
     SoundVaultTheme(darkTheme = true) {
         Surface(color = MaterialTheme.colorScheme.background) {
@@ -760,9 +584,12 @@ private fun ExploreLibraryScreenPreview() {
                 state = SoundVaultUiState(
                     isInitializing = false,
                     allLibrarySounds = sampleSounds,
+                    filteredLibrarySounds = sampleSounds,
+                    filteredLibraryTotalCount = sampleSounds.size,
                 ),
                 onSearchQueryChange = {},
                 onTriggerInternetSearch = {},
+                onLoadMore = {},
                 onSelectCategory = {},
                 onToggleOfflineOnly = {},
                 onPlayOrStopSound = {},
